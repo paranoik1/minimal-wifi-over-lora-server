@@ -228,10 +228,6 @@ class UserSession:
     def _process_packet(self, packet: Packet):
         self._logger.info(f"Начинаем обработку пакета: {packet}")
 
-        pkt_raw_hash = sha256(packet.to_bytes()).digest()
-        with self._lock_received_pkts_hashes:
-            self._received_packets_hashes.add(pkt_raw_hash)
-
         payload = decrypt_payload(packet.payload)
         if packet.flags & PacketFlags.FLAG_COMPRESSED:
             compressor = get_compressor(ResponseType.TEXT)
@@ -248,6 +244,10 @@ class UserSession:
         )
 
     def start_process_packet(self, packet: Packet):
+        pkt_raw_hash = sha256(packet.to_bytes()).digest()
+        with self._lock_received_pkts_hashes:
+            self._received_packets_hashes.add(pkt_raw_hash)
+            
         self._pool.submit(self._process_packet, packet)
 
     def send_ack_packet(self):

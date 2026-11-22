@@ -21,6 +21,7 @@ def test_process_received_packets_report():
 
 
 def test_write_packet():
-    pkt1 = Packet(1, 2, 0, b"6", MessageType.RECEIVED_PACKETS_REPORT, 0)
+    pkt1 = Packet(1, 1, 0, b"6", MessageType.MSG_REQUEST, 0)
     ser = serial.Serial("/tmp/ttyV1", baudrate=115200)
-    ser.write(pkt1.to_bytes())
+    for i in range(2):
+        ser.write(pkt1.to_bytes())

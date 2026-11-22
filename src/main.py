@@ -1,12 +1,15 @@
 import os
 import logging
+import threading
+
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
-import threading
+from hashlib import sha256
+from datetime import datetime, timedelta
 
 import serial
-from core.packet import MessageType
+from core.packet import MessageType, Packet
 
 from lora.managers import LoraReceiver, LoraSender
 from lora.queue_packets import received_packets
@@ -35,8 +38,6 @@ init_db()
 UserID = int
 SessionID = int
 
-user_session_map: dict[UserID, dict[SessionID, UserSession]] = {}
-
 
 lora_thread_pool = ThreadPoolExecutor(4, "LoRa_")
 sessions_thread_pool = ThreadPoolExecutor(20, "UserSession_")
@@ -53,58 +54,114 @@ lora_receiver.start()
 lora_sender.start()
 
 
-def finish_user_session(user_id: UserID, session_id: SessionID):
-    try:
-        del user_session_map[user_id][session_id]
-    except KeyError:
-        logger.warning(f"UserSession с {user_id=} и {session_id=} не найден")
+class UserSessionManager:
+    def __init__(self):
+        self.received_control_packets_hashes: dict[bytes, datetime] = {}
+        self.user_session_map: dict[UserID, dict[SessionID, UserSession]] = {}
 
+    def save_control_packet(self, packet: Packet):
+        pkt_hash = sha256(packet.to_bytes()).digest()
+        self.received_control_packets_hashes[pkt_hash] = datetime.now() + timedelta(minutes=5)
 
-def get_user_session_object(user_id: UserID, session_id: SessionID, *, force_new: bool = False) -> UserSession:
-    if user_id not in user_session_map:
-        user_session_map[user_id] = {
-            session_id: UserSession(sessions_thread_pool, user_id, session_id)
-        }
-        return user_session_map[user_id][session_id]
+    def check_control_packet_duplicate(self, packet: Packet) -> bool:
+        """
+        TRUE - дубликат\n
+        FALSE - не дубликат
+        """
+        pkt_hash = sha256(packet.to_bytes()).digest()
+        return pkt_hash in self.received_control_packets_hashes and self.received_control_packets_hashes[pkt_hash] > datetime.now()
 
-    if session_id not in user_session_map[user_id] or force_new:
-        usr_session = UserSession(sessions_thread_pool, user_id, session_id)
-        user_session_map[user_id][session_id] = usr_session
-        return usr_session
+    def finish_user_session(self, user_id: UserID, session_id: SessionID) -> None:
+        try:
+            del self.user_session_map[user_id][session_id]
+            if not self.user_session_map[user_id]:
+                del self.user_session_map[user_id]
+        except KeyError:
+            logger.warning(
+                f"UserSession с {user_id=} и {session_id=} не найден"
+            )
 
-    return user_session_map[user_id][session_id]
+    def create_user_session(
+        self, user_id: UserID, session_id: SessionID
+    ) -> UserSession:
+        sessions = self.user_session_map.setdefault(user_id, {})
+
+        if session_id in sessions:
+            raise RuntimeError("Сессия существует")
+
+        user_session = UserSession(sessions_thread_pool, user_id, session_id)
+        sessions[session_id] = user_session
+        return user_session
+
+    def exists_user_session(self, user_id: UserID, session_id: SessionID) -> bool:
+        return (
+            user_id in self.user_session_map
+            and session_id in self.user_session_map[user_id]
+        )
+
+    def get_user_session(self, user_id: UserID, session_id: SessionID) -> UserSession:
+        return self.user_session_map[user_id][session_id]
 
 
 def main_loop():
+    user_session_manager = UserSessionManager()
+
     while True:
         pkt = received_packets.get()
+
         if pkt.calculate_crc8() != pkt.crc8:
-            logger.debug(f"Получили поломанный пакет, пропускаем... {pkt}")
+            logger.debug("Получили поломанный пакет, пропускаем...")
+            logger.debug(pkt)
             continue
 
-        logger.debug(f"Ваилдный пакет, начинаем обработку")
+        logger.debug("Валидный пакет, начинаем обработку")
 
         if pkt.user_id not in cache.get_users_ids():
-            logger.debug(f"Получили пакет от неизвестного пользователя... {pkt}")
+            logger.info("Получили пакет от неизвестного пользователя...")
+            logger.debug(pkt)
             continue
 
-        # NOTE: по хорошему, лучше вынести проверку msg_type (например, создать методы в Packet классе)
+        if pkt.msg_type in [MessageType.FINISH_SESSION, MessageType.MSG_REQUEST]:
+            if user_session_manager.check_control_packet_duplicate(pkt):
+                logger.info("Получен дубликат управляющего пакета...")
+                logger.debug(pkt)
+                continue
+
+            user_session_manager.save_control_packet(pkt)
+
         if pkt.msg_type == MessageType.FINISH_SESSION:
-            logger.info(f"Получен пакет FINISH_SESSION (user_id={pkt.user_id} session_id={pkt.session_id}), отключаем сессию")
-            finish_user_session(pkt.user_id, pkt.session_id)
+            logger.info(
+                f"Получен пакет FINISH_SESSION "
+                f"(user_id={pkt.user_id} session_id={pkt.session_id}), "
+                "отключаем сессию"
+            )
+            user_session_manager.finish_user_session(pkt.user_id, pkt.session_id)
             continue
 
-        is_new_session = pkt.msg_type == MessageType.MSG_REQUEST
-        user_session = get_user_session_object(
-            pkt.user_id, pkt.session_id, force_new=is_new_session
-        )
+        if pkt.msg_type == MessageType.MSG_REQUEST:
+            if user_session_manager.exists_user_session(pkt.user_id, pkt.session_id):
+                user_session_manager.finish_user_session(pkt.user_id, pkt.session_id)
+
+            user_session = user_session_manager.create_user_session(
+                pkt.user_id, pkt.session_id
+            )
+        else:
+            if not user_session_manager.exists_user_session(pkt.user_id, pkt.session_id):
+                logger.info("Пакет несуществующей сессии, отбрасываем...")
+                logger.debug(pkt)
+                continue
+
+            user_session = user_session_manager.get_user_session(
+                pkt.user_id, pkt.session_id
+            )
+
         if user_session.check_duplicate(pkt):
             logger.debug(f"Получен дубликат, пропускаем... {pkt}")
             continue
 
         user_session.start_process_packet(pkt)
-
         user_session.send_ack_packet()
+
 
 
 socket_listen_thread = threading.Thread(target=start_listen_socket, daemon=True)
