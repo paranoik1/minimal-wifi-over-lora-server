@@ -1,5 +1,7 @@
 import struct
 from core.packet import Packet, MessageType
+from user_session import UserSession
+import serial
 
 
 def test_process_received_packets_report():
@@ -17,3 +19,8 @@ def test_process_received_packets_report():
     session._process_packet(pkt0)
     session._process_packet(pkt1)
 
+
+def test_write_packet():
+    pkt1 = Packet(1, 2, 0, b"6", MessageType.RECEIVED_PACKETS_REPORT, 0)
+    ser = serial.Serial("/tmp/ttyV1", baudrate=115200)
+    ser.write(pkt1.to_bytes())

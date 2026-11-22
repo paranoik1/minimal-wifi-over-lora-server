@@ -62,7 +62,7 @@ class UserRepository:
 
         raise ValueError(f"Достигнут лимит пользователей ({Packet.max_user_id})")
     
-    def get_users(self) -> list:
+    def get_users(self) -> list[sqlite3.Row]:
         return self._conn.execute("""
             SELECT user_id, name, created_at
             FROM users

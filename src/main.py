@@ -3,6 +3,7 @@ import logging
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
+import threading
 
 import serial
 from core.packet import MessageType
@@ -11,6 +12,7 @@ from lora.managers import LoraReceiver, LoraSender
 from lora.queue_packets import received_packets
 from user_session import UserSession
 from database import init_db
+from control_cache import cache, start_listen_socket, stop_listen_socket
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -82,6 +84,10 @@ def main_loop():
 
         logger.debug(f"Ваилдный пакет, начинаем обработку")
 
+        if pkt.user_id not in cache.get_users_ids():
+            logger.debug(f"Получили пакет от неизвестного пользователя... {pkt}")
+            continue
+
         # NOTE: по хорошему, лучше вынести проверку msg_type (например, создать методы в Packet классе)
         if pkt.msg_type == MessageType.FINISH_SESSION:
             logger.info(f"Получен пакет FINISH_SESSION (user_id={pkt.user_id} session_id={pkt.session_id}), отключаем сессию")
@@ -93,7 +99,7 @@ def main_loop():
             pkt.user_id, pkt.session_id, force_new=is_new_session
         )
         if user_session.check_duplicate(pkt):
-            logger.info(f"Получен дубликат, пропускаем... {pkt}")
+            logger.debug(f"Получен дубликат, пропускаем... {pkt}")
             continue
 
         user_session.start_process_packet(pkt)
@@ -101,10 +107,16 @@ def main_loop():
         user_session.send_ack_packet()
 
 
+socket_listen_thread = threading.Thread(target=start_listen_socket, daemon=True)
+socket_listen_thread.start()
 
 try:
     main_loop()
+except:
+    logger.exception("Произошла ошибка в main loop")
 finally:
     print("Отрубаем потоки...")
-    lora_thread_pool.shutdown()
-    sessions_thread_pool.shutdown()
+    lora_thread_pool.shutdown(wait=False)
+    sessions_thread_pool.shutdown(wait=False)
+    stop_listen_socket()
+    socket_listen_thread.join()

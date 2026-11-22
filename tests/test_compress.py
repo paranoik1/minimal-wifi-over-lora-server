@@ -1,8 +1,3 @@
-import sys
-from pathlib import Path
-BASE_DIR = Path(__file__).parent.parent
-sys.path.append(str(BASE_DIR))
-
 from core.compress import markdown_compressor
 from core.packet import MessageType, Packet, PacketFlags
 from user_session import UserSession, get_compressor
@@ -42,6 +37,3 @@ def test_compress():
 
     print(f"{len(client_received_response) = }\n{len(handler_response) = }\n{len(compressed_result) = }\nis_equal =", client_received_response == handler_response)
     assert client_received_response == handler_response
-
-
-test_compress()

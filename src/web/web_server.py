@@ -1,5 +1,7 @@
 import os
 import hmac
+import socket
+import logging
 import secrets
 from functools import wraps
 
@@ -20,7 +22,8 @@ BASE_DIR = Path(__file__).parent.parent
 sys.path.append(str(BASE_DIR))
 
 from database import UserRepository, get_db
-from config import FLASK_SECRET_KEY, MASTER_KEY_ACCESS
+from control_cache import SocketCommands
+from config import FLASK_SECRET_KEY, MASTER_KEY_ACCESS, SOCKET_CACHE_PATH
 
 
 app = Flask(
@@ -39,8 +42,25 @@ app.config.update(
         os.getenv("FLASK_HTTPS", "false").lower() == "true"
     ),
 )
+logger = logging.getLogger(__name__)
 
 CSRF_TOKEN_HEADER_NAME = "X-CSRF-Token"
+
+
+def reload_users_cache() -> None:
+    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    client.settimeout(1)
+    try:
+        client.connect(SOCKET_CACHE_PATH) # type: ignore
+    except ConnectionRefusedError:
+        logger.warning("socket файл сервера не найден")
+        return
+    
+    client.sendall(SocketCommands.RELOAD_USERS_CACHE.encode())
+    data = client.recv(1024)
+    answer = data.decode()
+    if answer != "OK":
+        logger.warning(f"Не удалось корректно обновить кэш на стороне сервера: {answer}")
 
 
 
@@ -190,6 +210,7 @@ def create_user():
             error=str(error)
         ), 409
 
+    reload_users_cache()
     return jsonify(
         user={
             "user_id": user_id,
@@ -243,6 +264,8 @@ def delete_user(user_id: int):
         return jsonify(
             error="Пользователь не найден"
         ), 404
+    
+    reload_users_cache()
 
     return jsonify(success=True)
 

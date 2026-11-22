@@ -4,6 +4,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 DB_PATH = Path(__file__).parent / 'users.db'
+SOCKET_CACHE_PATH = os.getenv("SOCKET_CACHE_PATH")
+assert SOCKET_CACHE_PATH, "Не установлен SOCKET_CACHE_PATH"
 
 # Нужен для шифровании session объекта в куках
 FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY")

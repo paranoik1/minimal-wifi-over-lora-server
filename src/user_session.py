@@ -4,13 +4,12 @@ import struct
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from hashlib import sha256
-from handlers.base import ResponseType
 
 import lora.queue_packets as queue_packets
 from core.compress import CompressionManager, default_compressor, markdown_compressor
 from core.packet import MessageType, Packet, PacketErrorCodes, PacketFlags, PACKET_PAYLOAD_LENGTH
 from core.security import decrypt_payload, encrypt_payload
-from handlers import get_all_handlers, HandlerPayloadError
+from handlers import get_all_handlers, HandlerPayloadError, ResponseType
 
 
 COMPRESSORS = {
