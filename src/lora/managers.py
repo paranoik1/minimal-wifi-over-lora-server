@@ -1,19 +1,19 @@
 from concurrent.futures import Future, ThreadPoolExecutor
+import time
 from typing import Callable
 import logging
 
-import serial
-
 import lora.queue_packets as queue_packets
-from core.packet import Packet
+from core.packet import MAX_PACKET_SIZE, Packet
+from .modules import LoRaModuleBase
 
 
 class _LoraBase:
     LOGGER_NAME = "lora_base"
 
-    def __init__(self, serial: serial.Serial, thread_pool: ThreadPoolExecutor):
+    def __init__(self, lora_module: LoRaModuleBase, thread_pool: ThreadPoolExecutor):
         self._pool = thread_pool
-        self._serial = serial
+        self._lora_module = lora_module
         self._lora_future: Future | None = None
         self.logger = logging.getLogger(self.LOGGER_NAME)
 
@@ -29,22 +29,18 @@ class _LoraBase:
 class LoraReceiver(_LoraBase):
     LOGGER_NAME = "lora_receiver"
 
-    metadata_size = Packet.get_size_metadata_packet()
-    after_payload_size = Packet.get_size_bytes_after_payload()
+    def _receive_packet(self) -> Packet | None:
+        if not self._lora_module.detect_receive_packet():
+            return None
 
-    def _receive_packet(self) -> Packet:
-        metadata_size = self.metadata_size
-        pkt_metadata = self._serial.read(metadata_size)
-
-        length_payload = Packet.unpack_length_payload(pkt_metadata)
-        other = self._serial.read(length_payload + self.after_payload_size)
-        packet_raw = pkt_metadata + other
-
-        return Packet.from_bytes(packet_raw)
+        return self._lora_module.read_packet()
 
     def _loop_receive_packets(self):
         while True:
             packet = self._receive_packet()
+            if not packet:
+                time.sleep(0.02)
+                continue 
             queue_packets.received_packets.put(packet)
 
     def start(self):
@@ -53,19 +49,36 @@ class LoraReceiver(_LoraBase):
 
 class LoraSender(_LoraBase):
     LOGGER_NAME = "lora_sender"
-    MAX_PACKET_SIZE = 240
+    MAX_RETRIES = 3
 
     def _loop_send_packets_from_queue(self):
         while True:
             packet = queue_packets.send_packets.get()
+            if not packet:
+                time.sleep(0.02)
+                continue 
+
             packet_raw = packet.to_bytes()
-            if len(packet_raw) > self.MAX_PACKET_SIZE:
+            if len(packet_raw) > MAX_PACKET_SIZE:
                 raise ValueError(
                     f"Размер пакета не должен быть больше {self.MAX_PACKET_SIZE} байт. Размер пакета: {len(packet_raw)}, пакет: {packet}"
                 )
-            bytes_written = self._serial.write(packet_raw)
-            # self._serial.flush()
-            self.logger.info(f"Записано {bytes_written} байт")
+
+            retries = 0
+            success = False
+            while self.MAX_RETRIES >= retries:
+                success = self._lora_module.send_packet(packet)
+                if not success:
+                    retries += 1
+                    self.logger.warning(f"Пакет не был отправлен, повторяем отправку. Попытка №{retries}")
+                    continue
+
+                self.logger.info(f"Успешная отправка. Повторных попыток: {retries}")
+                break
+            
+            if not success:
+                self.logger.error("Не удалось отпраить пакет")
+
 
     def start(self):
         self._start(self._loop_send_packets_from_queue)

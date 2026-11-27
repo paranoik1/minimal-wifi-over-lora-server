@@ -3,8 +3,9 @@ from enum import IntEnum
 from hashlib import sha256
 
 
+MAX_PACKET_SIZE = 230
 METADATA_PACKET_SIZE = 5
-PACKET_PAYLOAD_LENGTH = 220
+PACKET_PAYLOAD_LENGTH = MAX_PACKET_SIZE - METADATA_PACKET_SIZE
 
 USER_ID_BITS = 4
 MSG_TYPE_BITS = 4
@@ -127,8 +128,8 @@ class Packet:
 
     @staticmethod
     def get_size_bytes_after_payload():
-        # Пока только crc8 идет после payload
-        return 1
+        # Пока только crc8 идет после payload + RSSI от модуля
+        return 2
 
     def to_bytes(self) -> bytes:
         crc8 = struct.pack("B", self.crc8)

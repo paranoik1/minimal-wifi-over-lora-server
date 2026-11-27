@@ -8,7 +8,6 @@ from logging.handlers import RotatingFileHandler
 from hashlib import sha256
 from datetime import datetime, timedelta
 
-import serial
 from core.packet import MessageType, Packet
 
 from lora.managers import LoraReceiver, LoraSender
@@ -16,6 +15,10 @@ from lora.queue_packets import received_packets
 from user_session import UserSession
 from database import init_db
 from control_cache import cache, start_listen_socket, stop_listen_socket
+
+
+from lora.modules.dx_smart import DxSmartModule, LoRaConfig
+
 
 logging.basicConfig(
     level=logging.DEBUG,
@@ -43,12 +46,15 @@ lora_thread_pool = ThreadPoolExecutor(4, "LoRa_")
 sessions_thread_pool = ThreadPoolExecutor(20, "UserSession_")
 
 tty_usb = os.getenv("UART")
-assert tty_usb != None, "не установлен UART"
-# Открываем порт UART в Linux
-lora_900mghz_serial = serial.Serial(tty_usb, baudrate=115200)
+if tty_usb == None:
+    raise RuntimeError("не установлен UART порт")
 
-lora_receiver = LoraReceiver(lora_900mghz_serial, lora_thread_pool)
-lora_sender = LoraSender(lora_900mghz_serial, lora_thread_pool)
+config = LoRaConfig(freq=433.10, power_dbm=5, level_air_rate=2)
+lora_module = DxSmartModule(tty_usb, 9600)
+lora_module.configure(config)
+
+lora_receiver = LoraReceiver(lora_module, lora_thread_pool)
+lora_sender = LoraSender(lora_module, lora_thread_pool)
 
 lora_receiver.start()
 lora_sender.start()

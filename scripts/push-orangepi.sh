@@ -1,6 +1,6 @@
 #!/bin/bash
 set -e
-source .env
+source src/.env
 
 echo "IP server: "$ORANGEPI_IP
 
