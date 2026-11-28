@@ -49,7 +49,7 @@ tty_usb = os.getenv("UART")
 if tty_usb == None:
     raise RuntimeError("не установлен UART порт")
 
-config = LoRaConfig(freq=433.10, power_dbm=5, level_air_rate=2)
+config = LoRaConfig(freq=435.15, power_dbm=22, level_air_rate=0)
 lora_module = DxSmartModule(tty_usb, 9600)
 lora_module.configure(config)
 

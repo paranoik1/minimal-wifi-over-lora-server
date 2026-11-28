@@ -106,8 +106,8 @@ class Packet:
         # B - unsigned char - 1 байт
         header = struct.pack("B", (self.user_id << 4) | self.msg_type)
         session_info = struct.pack("B", (self.session_id << 4) | self.flags)
-        # <H - unsigned short - 2 байта, в big-edian (по какому порядку размещать байты)
-        # (на это указывает стрелочка <)
+        # >H - unsigned short - 2 байта, в big-edian (по какому порядку размещать байты)
+        # (на это указывает стрелочка >)
         # big-endian - старшие байты справа, а младшие с лева (в little endian наоборот)
         pkt_id = struct.pack(">H", self.pkt_id)
         length_payload = struct.pack("B", self.length_payload)
@@ -129,7 +129,7 @@ class Packet:
     @staticmethod
     def get_size_bytes_after_payload():
         # Пока только crc8 идет после payload + RSSI от модуля
-        return 2
+        return 1
 
     def to_bytes(self) -> bytes:
         crc8 = struct.pack("B", self.crc8)

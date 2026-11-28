@@ -17,7 +17,7 @@ class DxSmartModule(LoRaModuleBase):
     def __init__(self, serial_port: str, baudrate: int, **serial_kwargs):
         self._lock_serial = threading.Lock()
         self._ser = serial.Serial(serial_port, baudrate, **serial_kwargs)
-        self._ser.timeout = 0.02  # 20 ms/byte — как pdMS_TO_TICKS(20) в C
+        self._ser.timeout = 0.2
         self._ser.reset_input_buffer()
 
     ########### AT-хелперы
@@ -95,6 +95,8 @@ class DxSmartModule(LoRaModuleBase):
             return 0
         if r == "Exit AT":
             self._ser.reset_input_buffer()
+            self._at_line()
+
             return 1
 
         logger.error("at_mode_toggle: unexpected response to +++: %r", r)
@@ -132,12 +134,12 @@ class DxSmartModule(LoRaModuleBase):
     ###### Сеттеры для LoRa
 
     def _lora_set_freq(self, mhz: float) -> None:
-        """Канал = round(freq - 850.15), в hex. Напр. 910.15 → 0x3C."""
-        n = round(mhz - 850.15)
+        """Канал = round(freq - 433.15), в hex"""
+        n = round(mhz - 433.15)
         if n < 0 or n > 99:
             raise ValueError(
                 f"DxSmartModule: frequency {mhz} MHz out of range "
-                f"(valid: 850.15..949.15 MHz), channel={n}"
+                f"(valid: 433.15..507.15 MHz), channel={n}"
             )
         self._at_set("CHANNEL", f"{n:02X}")
 
@@ -162,9 +164,10 @@ class DxSmartModule(LoRaModuleBase):
                 self._at_set("MODE",    "0")   # transparent
                 self._at_set("SLEEP",   "2")   # always RX
                 self._at_set("PACKET",  "3")   # 230 B
+                self._at_set("KEY",  "0")  
                 self._at_set("DRSSI",   "1")   # RSSI последним байтом
-                self._at_set("IQ",      "1")
-                self._at_set("CRC",     "1")
+                # self._at_set("IQ",      "1")
+                # self._at_set("CRC",     "1")
                 self._at_set("OPENKEY", "0")   # отключаем проприетарное шифрование
 
                 if level is not None:
@@ -174,10 +177,18 @@ class DxSmartModule(LoRaModuleBase):
                 if freq is not None:
                     self._lora_set_freq(freq)             # CHANNEL3C при 910.15 МГц
 
+                status, response = self._at_cmd("AT+HELP")
+                if status == "OK":
+                    logger.info(f"CONFIG: \n{response}")
+                else:
+                    logger.warning(f"Не удалось получить информацию о конфигурации LoRa: {response!r}")
                 # Модулю нужно время после смены настроек
                 time.sleep(0.8)
-
+            except Exception:
+                logger.exception("Ошибка конфигурации DX-SMART")
             finally:
+                self._at_cmd("AT+RESET")
+                self._at_line()
                 if not self._at_exit():
                     # UART освобождён, но из AT выйти не смогли — это должно быть
                     # видно в логах, но не должно скрывать исходное исключение
@@ -186,11 +197,30 @@ class DxSmartModule(LoRaModuleBase):
     ############# Чтение и запись
 
     def read_packet(self) -> Packet | None:
+        # FIXME: нельзя доверять полю length, так как целостность пакета невозможно проверить на данном этапе
         with self._lock_serial:
-            pkt_metadata = self._ser.read(self.metadata_size)
+            pkt_metadata = b""
+            while True:
+                read_bytes = self._ser.read(self.metadata_size - len(pkt_metadata))
+                if not read_bytes:
+                    time.sleep(0.2)
+                    return None
+                
+                pkt_metadata += read_bytes
+                
+                if len(pkt_metadata) < self.metadata_size:
+                    continue
+                break
+
             length_payload = Packet.unpack_length_payload(pkt_metadata)
+            
             other = self._ser.read(length_payload + self.after_payload_size)
-        return Packet.from_bytes(pkt_metadata + other)
+        try:
+            print(pkt_metadata + other)
+            return Packet.from_bytes(pkt_metadata + other)
+        except:
+            logger.exception("Oшибка:")
+            return None
 
     def send_packet(self, packet: Packet) -> bool:
         packet_raw = packet.to_bytes()
