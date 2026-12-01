@@ -1,5 +1,6 @@
 import logging
 import struct
+import html
 
 import threading
 from concurrent.futures import ThreadPoolExecutor
@@ -12,6 +13,7 @@ from core.security import decrypt_payload, encrypt_payload
 from handlers import get_all_handlers, HandlerPayloadError, ResponseType
 
 
+DELIMETER_PKTS_IDS_REPORT = ';'
 COMPRESSORS = {
     ResponseType.MARKDOWN: markdown_compressor,
     ResponseType.TEXT: default_compressor
@@ -42,6 +44,19 @@ class UserSession:
         self._received_packets_hashes: set[bytes] = set()
         # Пакеты добавляются по очереди => отсортированный список
         self._sended_packets: list[Packet] = [] 
+
+    @staticmethod
+    def _decode_payload(payload: bytes) -> str:
+        if not payload:
+            return ""
+        
+        decoded = payload.decode("cp1251", errors="xmlcharrefreplace")
+        return html.unescape(decoded)
+    
+    @staticmethod
+    def _encode_payload(text_payload: str) -> bytes:
+        encoded = text_payload.encode("cp1251", errors="xmlcharrefreplace")
+        return encoded
 
     def check_duplicate(self, packet: Packet) -> bool:
         """
@@ -132,7 +147,7 @@ class UserSession:
 
     def __process_msg_request_packet(self, payload: bytes, packet: Packet):
         try:
-            payload_str = payload.decode()
+            payload_str = self._decode_payload(payload)
             response_text, response_type = self._call_handler(payload_str, packet)
         except ValueError as ex:
             self._logger.error(f"Ошибка call_handler: {ex}")
@@ -155,7 +170,7 @@ class UserSession:
             return
 
         response_packets = self._create_response_packets(
-            packet, response_text.encode(), response_type
+            packet, self._encode_payload(response_text), response_type
         )
         for pkt in response_packets:
             queue_packets.send_packets.put(pkt)
@@ -166,8 +181,8 @@ class UserSession:
         # Структура такого пакета - если это первая часть отчета (отчет может быть разбит на несколько пакетов, если информация не влезла в один payload), то первые 2 байта - max_pkt_id, иначе это поле опускается
         # Остальной payload - известные непришедшие пакеты
         _index = 2 if packet.pkt_id == 0 else 0
-        missing_packets_raw = payload[_index:].decode()
-        pkts_range = missing_packets_raw.split(",")
+        missing_packets_raw = self._decode_payload(payload[_index:])
+        pkts_range = missing_packets_raw.split(DELIMETER_PKTS_IDS_REPORT)
 
         def check_sended_and_send_pkt(pkt_id: int):
             """
@@ -251,7 +266,7 @@ class UserSession:
         self._pool.submit(self._process_packet, packet)
 
     def send_ack_packet(self):
-        payload = encrypt_payload("OK".encode())
+        payload = encrypt_payload(self._encode_payload("OK"))
         ack_packet = Packet(
             0, self.user_id, self.session_id, payload, 
             MessageType.ACK_SERVER, 0
@@ -260,7 +275,7 @@ class UserSession:
 
     @staticmethod
     def send_error_packet(user_id: int, session_id: int, error_code: int):
-        payload = str(error_code).encode()
+        payload = UserSession._encode_payload(str(error_code))
 
         error_packet = Packet(
             id=0,
