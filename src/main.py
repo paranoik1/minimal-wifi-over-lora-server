@@ -49,7 +49,7 @@ tty_usb = os.getenv("UART")
 if tty_usb == None:
     raise RuntimeError("не установлен UART порт")
 
-config = LoRaConfig(freq=435.15, power_dbm=22, level_air_rate=0)
+config = LoRaConfig(freq=435.15, power_dbm=5, level_air_rate=0)
 lora_module = DxSmartModule(tty_usb, 9600)
 lora_module.configure(config)
 
@@ -166,7 +166,9 @@ def main_loop():
             continue
 
         user_session.start_process_packet(pkt)
-        user_session.send_ack_packet()
+
+        if pkt.msg_type == MessageType.MSG_REQUEST:
+            user_session.send_ack_packet()
 
 
 

@@ -58,6 +58,8 @@ class LoraSender(_LoraBase):
                 time.sleep(0.02)
                 continue 
 
+            time.sleep(1)
+
             packet_raw = packet.to_bytes()
             if len(packet_raw) > MAX_PACKET_SIZE:
                 raise ValueError(

@@ -1,4 +1,8 @@
 from handlers.base import HandlerPayloadError, ResponseType, handler_client_request, _ReturnHandlerType
+import logging
+
+
+logging.getLogger("faker.factory").setLevel(logging.ERROR)
 
 
 @handler_client_request(lambda payload: payload == "ping")

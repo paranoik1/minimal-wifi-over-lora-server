@@ -62,6 +62,9 @@ class UserSession:
         """
         True - если пакет уже ранее был получен данным UserSession, иначе False
         """
+        if packet.msg_type == MessageType.RECEIVED_PACKETS_REPORT:
+            return False
+        
         digest_packet = sha256(packet.to_bytes()).digest()
         with self._lock_received_pkts_hashes:
             return digest_packet in self._received_packets_hashes 
@@ -183,6 +186,8 @@ class UserSession:
         _index = 2 if packet.pkt_id == 0 else 0
         missing_packets_raw = self._decode_payload(payload[_index:])
         pkts_range = missing_packets_raw.split(DELIMETER_PKTS_IDS_REPORT)
+
+        self._logger.debug(f"ranges: {pkts_range}")
 
         def check_sended_and_send_pkt(pkt_id: int):
             """
