@@ -3,13 +3,32 @@ from enum import IntEnum
 from hashlib import sha256
 
 
+MAGIC_BYTES = struct.pack(">H", 0x55AA)
+
+# Максимальный размер пакета
 MAX_PACKET_SIZE = 230
-METADATA_PACKET_SIZE = 5
-PACKET_PAYLOAD_LENGTH = MAX_PACKET_SIZE - METADATA_PACKET_SIZE
+# Размер заголовка пакетов в байтах (до начала самого payload)
+METADATA_PACKET_SIZE = 7
+# Кол-во байт после Payload (crc8 пока что только - в будущем может будет rssi)
+BYTES_AFTER_PAYLOAD = 1
+
+MAX_PACKET_PAYLOAD_SIZE = MAX_PACKET_SIZE - METADATA_PACKET_SIZE - BYTES_AFTER_PAYLOAD
 
 USER_ID_BITS = 4
 MSG_TYPE_BITS = 4
 PACKET_ID_BITS = 2 * 8
+
+
+class MagicBytesMatchedError(Exception):
+    ...
+
+
+class UnknownMessageType(Exception):
+    ...
+
+
+class CRCNotMatchedError(Exception):
+    ...
 
 
 class PacketErrorCodes(IntEnum):
@@ -79,9 +98,9 @@ class Packet:
                 f"id должен быть в диапазоне [0, {self.max_pkt_id}), " f"получено: {id}"
             )
 
-        if len(payload) > PACKET_PAYLOAD_LENGTH:
+        if len(payload) > MAX_PACKET_PAYLOAD_SIZE:
             raise ValueError(
-                f"Размер Полезной нагрузки должен быть меньше {PACKET_PAYLOAD_LENGTH}"
+                f"Размер Полезной нагрузки должен быть меньше {MAX_PACKET_PAYLOAD_SIZE}"
             )
 
         # 4 бита - 2^4 значений (16 значений)
@@ -116,32 +135,26 @@ class Packet:
 
     @staticmethod
     def unpack_length_payload(pkt_metadata: bytes) -> int:
-        metadata_size = Packet.get_size_metadata_packet()
+        metadata_size = METADATA_PACKET_SIZE
         length_payload = struct.unpack(
-            "<B", pkt_metadata[metadata_size - 1 : metadata_size]
+            "B", pkt_metadata[metadata_size - 1 : metadata_size]
         )[0]
         return length_payload
 
-    @staticmethod
-    def get_size_metadata_packet():
-        return METADATA_PACKET_SIZE
-
-    @staticmethod
-    def get_size_bytes_after_payload():
-        # Пока только crc8 идет после payload + RSSI от модуля
-        return 1
-
     def to_bytes(self) -> bytes:
+        # Магические байты
+        # Нет смысла считать контрольную сумму вместе с магическими байтами
+        # Мы сразу поймем, если они не валидны
         crc8 = struct.pack("B", self.crc8)
 
-        return self._to_bytes_without_crc8() + crc8
+        return MAGIC_BYTES + self._to_bytes_without_crc8() + crc8
 
     def __len__(self):
         return len(self.to_bytes())
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Packet):
-            return NotImplemented
+            raise NotImplementedError
         
         current_pkt_raw = self.to_bytes()
         other_pkt_raw = other.to_bytes()
@@ -155,15 +168,12 @@ class Packet:
             f"flags={self.flags:04b}, pkt_id={self.pkt_id}, len_payload={self.length_payload}, crc8={self.crc8:#02x})"
         )
 
-    def check_crc8(self) -> bool:
-        return self.calculate_crc8() == self.crc8
-
     def calculate_crc8(self):
         data = self._to_bytes_without_crc8()
-        return self._crc8(data)
+        return self.CRC8(data)
 
     @staticmethod
-    def _crc8(data: bytes) -> int:
+    def CRC8(data: bytes) -> int:
         """Реализация алгоритма CRC-8-CCITT (Poly=0x07, Init=0x00)"""
         crc = 0x00
         poly = 0x07  # первые 3 бита
@@ -179,10 +189,14 @@ class Packet:
 
     @staticmethod
     def from_bytes(packet: bytes) -> "Packet":
-        packet_metdata_length = Packet.get_size_metadata_packet()
+        packet_metdata_length = METADATA_PACKET_SIZE
 
+        magic_bytes = packet[:2]
+        if magic_bytes != MAGIC_BYTES:
+            raise MagicBytesMatchedError("Магические байты не соответствуют ожидаемым")
+        
         header, session_info, pkg_id, length_payload = struct.unpack(
-            ">BBHB", packet[:packet_metdata_length]
+            ">BBHB", packet[2:packet_metdata_length]
         )
         user_id = header >> 4
 
@@ -191,7 +205,7 @@ class Packet:
         try:
             msg_type = MessageType(msg_type_raw)
         except ValueError:
-            raise ValueError(f"Неизвестный тип сообщения: {msg_type_raw}")
+            raise UnknownMessageType(f"Неизвестный тип сообщения: {msg_type_raw}")
 
         session_id = session_info >> 4
         flags = session_info & 0x0F
@@ -200,6 +214,9 @@ class Packet:
             packet_metdata_length : packet_metdata_length + length_payload
         ]
         crc8 = packet[packet_metdata_length + length_payload]
+
+        if Packet.CRC8(packet[2:-1]) != crc8:
+            raise CRCNotMatchedError("Не прошел проверку целостности")
 
         return Packet(
             id=pkg_id,

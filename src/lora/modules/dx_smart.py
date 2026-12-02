@@ -4,21 +4,94 @@ import threading
 
 import serial
 
-from core.packet import Packet
+from core.packet import MAGIC_BYTES, CRCNotMatchedError, MagicBytesMatchedError, Packet, MAX_PACKET_PAYLOAD_SIZE, METADATA_PACKET_SIZE, BYTES_AFTER_PAYLOAD, UnknownMessageType
 from .base import LoRaModuleBase, LoRaConfig
 
 logger = logging.getLogger(__name__)
 
 
 class DxSmartModule(LoRaModuleBase):
-    metadata_size = Packet.get_size_metadata_packet()
-    after_payload_size = Packet.get_size_bytes_after_payload()
+    metadata_size = METADATA_PACKET_SIZE
+    after_payload_size = BYTES_AFTER_PAYLOAD
 
     def __init__(self, serial_port: str, baudrate: int, **serial_kwargs):
         self._lock_serial = threading.Lock()
         self._ser = serial.Serial(serial_port, baudrate, **serial_kwargs)
         self._ser.timeout = 0.2
         self._ser.reset_input_buffer()
+
+        # Отличие от bytes в том, что объект изменяем и он не пересоздается при добавлении к нему новых байт (проверяется с помощью id())
+        self._rx = bytearray()
+
+    ############# Чтение и запись
+    def _read_at_least(self, size: int) -> bool:
+        while len(self._rx) < size:
+            data = self._ser.read(size - len(self._rx))
+            if not data:
+                return False
+            self._rx += data
+        return True
+
+    def _sync_magic_bytes(self) -> bool:
+        while True:
+            idx = self._rx.find(MAGIC_BYTES)
+            if idx != -1:
+                del self._rx[:idx]
+                return True
+            
+            chunk = self._ser.read(self._ser.in_waiting or 1)
+            if not chunk:
+                return False
+            self._rx += chunk
+
+    def read_packet(self) -> Packet | None:
+        magic_bytes_len = len(MAGIC_BYTES)
+        with self._lock_serial:
+            if not self._sync_magic_bytes():
+                return None
+            if not self._read_at_least(self.metadata_size):
+                return None
+            
+            metadata = bytes(self._rx[:self.metadata_size])
+            length_payload = Packet.unpack_length_payload(metadata)
+            if length_payload > MAX_PACKET_PAYLOAD_SIZE:
+                del self._rx[:1]
+                return None
+            
+            total = self.metadata_size + length_payload + self.after_payload_size
+            if not self._read_at_least(total):
+                del self._rx[:1]
+                return None
+            
+            pkt_raw = bytes(self._rx[:total])
+            if Packet.CRC8(pkt_raw[magic_bytes_len:-1]) != pkt_raw[-1]:
+                del self._rx[:1]
+                return None
+
+            del self._rx[:total]
+            try:
+                return Packet.from_bytes(pkt_raw)
+            except UnknownMessageType:
+                logger.debug("Неизвестный тип пакета")
+                return None
+            except MagicBytesMatchedError:
+                logger.debug("Несовпадение магических байтов")
+                return None
+            except CRCNotMatchedError:
+                logger.debug("Ошибка целостности")
+                return None
+
+
+    def send_packet(self, packet: Packet) -> bool:
+        # FIXME: Добавить чтение gpio AUX для проверки 
+        packet_raw = packet.to_bytes()
+        with self._lock_serial:
+            written = self._ser.write(packet_raw)
+        return written == len(packet_raw)
+
+    def detect_receive_packet(self) -> bool:
+        return True
+
 
     ########### AT-хелперы
 
@@ -165,7 +238,7 @@ class DxSmartModule(LoRaModuleBase):
                 self._at_set("SLEEP",   "2")   # always RX
                 self._at_set("PACKET",  "3")   # 230 B
                 self._at_set("KEY",  "0")  
-                self._at_set("DRSSI",   "1")   # RSSI последним байтом
+                self._at_set("DRSSI",   "0")   # RSSI последним байтом
                 # self._at_set("IQ",      "1")
                 # self._at_set("CRC",     "1")
                 self._at_set("OPENKEY", "0")   # отключаем проприетарное шифрование
@@ -187,46 +260,10 @@ class DxSmartModule(LoRaModuleBase):
             except Exception:
                 logger.exception("Ошибка конфигурации DX-SMART")
             finally:
-                self._at_cmd("AT+RESET")
+                status, _ = self._at_cmd("AT+RESET")
+                if status != 'OK':
+                    raise RuntimeError("Не удалось применить настройки и войти в режим передачи данных")
+                
                 self._at_line()
-                if not self._at_exit():
-                    # UART освобождён, но из AT выйти не смогли — это должно быть
-                    # видно в логах, но не должно скрывать исходное исключение
-                    logger.error("DxSmartModule: failed to exit AT mode")
-
-    ############# Чтение и запись
-
-    def read_packet(self) -> Packet | None:
-        # FIXME: нельзя доверять полю length, так как целостность пакета невозможно проверить на данном этапе
-        with self._lock_serial:
-            pkt_metadata = b""
-            while True:
-                read_bytes = self._ser.read(self.metadata_size - len(pkt_metadata))
-                if not read_bytes:
-                    time.sleep(0.2)
-                    return None
-                
-                pkt_metadata += read_bytes
-                
-                if len(pkt_metadata) < self.metadata_size:
-                    continue
-                break
-
-            length_payload = Packet.unpack_length_payload(pkt_metadata)
-            
-            other = self._ser.read(length_payload + self.after_payload_size)
-        try:
-            print(pkt_metadata + other)
-            return Packet.from_bytes(pkt_metadata + other)
-        except:
-            logger.exception("Oшибка:")
-            return None
-
-    def send_packet(self, packet: Packet) -> bool:
-        packet_raw = packet.to_bytes()
-        with self._lock_serial:
-            written = self._ser.write(packet_raw)
-        return written == len(packet_raw)
-
-    def detect_receive_packet(self) -> bool:
-        return True
+                # if not self._at_exit():
+                    # logger.error("DxSmartModule: failed to exit AT mode")

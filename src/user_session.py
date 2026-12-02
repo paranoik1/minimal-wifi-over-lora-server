@@ -8,7 +8,7 @@ from hashlib import sha256
 
 import lora.queue_packets as queue_packets
 from core.compress import CompressionManager, default_compressor, markdown_compressor
-from core.packet import MessageType, Packet, PacketErrorCodes, PacketFlags, PACKET_PAYLOAD_LENGTH
+from core.packet import MessageType, Packet, PacketErrorCodes, PacketFlags, MAX_PACKET_PAYLOAD_SIZE
 from core.security import decrypt_payload, encrypt_payload
 from handlers import get_all_handlers, HandlerPayloadError, ResponseType
 
@@ -30,7 +30,7 @@ def get_compressor(response_type: ResponseType) -> CompressionManager:
 
 
 class UserSession:
-    MAX_CHUNK_PAYLOAD_SIZE = PACKET_PAYLOAD_LENGTH
+    MAX_CHUNK_PAYLOAD_SIZE = MAX_PACKET_PAYLOAD_SIZE
 
     def __init__(self, thread_pool: ThreadPoolExecutor, user_id: int, session_id: int):
         self.user_id = user_id
