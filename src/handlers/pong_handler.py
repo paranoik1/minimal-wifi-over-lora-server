@@ -2,9 +2,6 @@ from handlers.base import HandlerPayloadError, ResponseType, handler_client_requ
 import logging
 
 
-logging.getLogger("faker.factory").setLevel(logging.ERROR)
-
-
 @handler_client_request(lambda payload: payload == "ping")
 def handle_pong(payload: str) -> _ReturnHandlerType:
     return "pong", ResponseType.TEXT

@@ -62,6 +62,9 @@ class UserSession:
         """
         True - если пакет уже ранее был получен данным UserSession, иначе False
         """
+        # FIXME: Сюда по факту попадают только RECEIVED_PACKETS_REPORT => мы ломаем всю логику проверки дубликатов
+        # Необходимо добавить таймер на существования кэша received-packets-report, после которого можно считать поступивший "дубликат" не дубликатом а полноправным пакетом, сообщающий о том, что нужные пакеты все равно не были доставлены
+        # Так же нужно учитывать, какие пакеты взапрямь уже были отправлены (их помещение в очередь не обозначает, что они тут же отправились)
         if packet.msg_type == MessageType.RECEIVED_PACKETS_REPORT:
             return False
         
@@ -172,9 +175,14 @@ class UserSession:
             self._logger.exception("Произошла непредвиденная ошибка во время обработки пакета")
             return
 
-        response_packets = self._create_response_packets(
-            packet, self._encode_payload(response_text), response_type
-        )
+        try:
+            response_packets = self._create_response_packets(
+                packet, self._encode_payload(response_text), response_type
+            )
+        except Exception:
+            self._logger.exception("Ошибка: ")
+
+        self._logger.info(f"Кол-во пакетов: {len(response_packets)}")
         for pkt in response_packets:
             queue_packets.send_packets.put(pkt)
             with self._lock_sended_pkts:

@@ -58,8 +58,6 @@ class LoraSender(_LoraBase):
                 time.sleep(0.02)
                 continue 
 
-            time.sleep(1)
-
             packet_raw = packet.to_bytes()
             if len(packet_raw) > MAX_PACKET_SIZE:
                 raise ValueError(
@@ -81,6 +79,7 @@ class LoraSender(_LoraBase):
             if not success:
                 self.logger.error("Не удалось отпраить пакет")
 
+            time.sleep(10)
 
     def start(self):
         self._start(self._loop_send_packets_from_queue)

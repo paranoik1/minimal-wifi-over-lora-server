@@ -1,5 +1,4 @@
 import re
-
 import httpx
 from trafilatura import extract
 
@@ -28,7 +27,7 @@ def handle_url(payload: str) -> _ReturnHandlerType:
         output_format="markdown", 
         include_images=True, 
         include_links=True, 
-        with_metadata=True
+        with_metadata=False
     )
     if not content_md:
         raise HandlerPayloadError("trafilatura return None...")

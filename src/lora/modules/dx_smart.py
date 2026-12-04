@@ -87,7 +87,10 @@ class DxSmartModule(LoRaModuleBase):
         packet_raw = packet.to_bytes()
         with self._lock_serial:
             written = self._ser.write(packet_raw)
-        return written == len(packet_raw)
+        if written == len(packet_raw):
+            time.sleep(0.4)
+            return True
+        return False
 
     def detect_receive_packet(self) -> bool:
         return True

@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 from logging.handlers import RotatingFileHandler
 from hashlib import sha256
 from datetime import datetime, timedelta
+from config import DEBUG_MODE
 
 from core.packet import MessageType, Packet
 
@@ -35,6 +36,13 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
+logging.getLogger("trafilatura").setLevel(logging.ERROR)
+logging.getLogger("hpack").setLevel(logging.ERROR)
+logging.getLogger("hcore").setLevel(logging.ERROR)
+logging.getLogger("httpcore").setLevel(logging.ERROR)
+logging.getLogger("faker").setLevel(logging.ERROR)
+
+
 init_db()
 
 
@@ -49,7 +57,7 @@ tty_usb = os.getenv("UART")
 if tty_usb == None:
     raise RuntimeError("не установлен UART порт")
 
-config = LoRaConfig(freq=435.15, power_dbm=5, level_air_rate=0)
+config = LoRaConfig(freq=435.15, power_dbm=10, level_air_rate=0)
 lora_module = DxSmartModule(tty_usb, 9600)
 lora_module.configure(config)
 
@@ -59,6 +67,11 @@ lora_sender = LoraSender(lora_module, lora_thread_pool)
 lora_receiver.start()
 lora_sender.start()
 
+if DEBUG_MODE:
+    expire_time_delta = timedelta(seconds=30)
+else:
+    expire_time_delta = timedelta(minutes=5)
+
 
 class UserSessionManager:
     def __init__(self):
@@ -67,7 +80,7 @@ class UserSessionManager:
 
     def save_control_packet(self, packet: Packet):
         pkt_hash = sha256(packet.to_bytes()).digest()
-        self.received_control_packets_hashes[pkt_hash] = datetime.now() + timedelta(minutes=5)
+        self.received_control_packets_hashes[pkt_hash] = datetime.now() + expire_time_delta
 
     def check_control_packet_duplicate(self, packet: Packet) -> bool:
         """
@@ -114,13 +127,6 @@ def main_loop():
 
     while True:
         pkt = received_packets.get()
-
-        if pkt.calculate_crc8() != pkt.crc8:
-            logger.debug("Получили поломанный пакет, пропускаем...")
-            logger.debug(pkt)
-            continue
-
-        logger.debug("Валидный пакет, начинаем обработку")
 
         if pkt.user_id not in cache.get_users_ids():
             logger.info("Получили пакет от неизвестного пользователя...")
