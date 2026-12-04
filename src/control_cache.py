@@ -3,13 +3,20 @@ import socket
 import logging
 import threading
 from enum import StrEnum
+from typing import Protocol
 
 from database import UserRepository, get_db
-from config import SOCKET_CACHE_PATH
+from env import SOCKET_CACHE_PATH
 
 
 class SocketCommands(StrEnum):
     RELOAD_USERS_CACHE = "reload_users_cache"
+
+
+class UserIdsCacheProtocol(Protocol):
+    def __init__(self): ...
+    def update_users_ids(self) -> None: ...
+    def get_users_ids(self) -> list[int]: ...
 
 
 class UserIdsCache:
@@ -34,14 +41,13 @@ class UserIdsCache:
             return self.user_list_ids
 
 
-cache = UserIdsCache()
 stop_event = threading.Event()
 
 
 def stop_listen_socket():
     stop_event.set()
 
-def start_listen_socket():
+def start_listen_socket(cache: UserIdsCache):
     if os.path.exists(SOCKET_CACHE_PATH):
         os.remove(SOCKET_CACHE_PATH)
 
@@ -50,7 +56,7 @@ def start_listen_socket():
     sock.listen(1)
 
     while not stop_event.is_set():
-        conn, addr = sock.accept()
+        conn, _ = sock.accept()
         conn.settimeout(3)
         try:
             while True:

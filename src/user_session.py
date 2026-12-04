@@ -1,10 +1,11 @@
+import datetime
 import logging
 import struct
 import html
 
 import threading
+from queue import Empty
 from concurrent.futures import ThreadPoolExecutor
-from hashlib import sha256
 
 import lora.queue_packets as queue_packets
 from core.compress import CompressionManager, default_compressor, markdown_compressor
@@ -39,11 +40,42 @@ class UserSession:
         self._logger = logging.getLogger(f"user_session")
 
         self._lock_sended_pkts = threading.Lock()
-        self._lock_received_pkts_hashes = threading.Lock()
+        self._lock_received_reports_hashes = threading.Lock()
 
-        self._received_packets_hashes: set[bytes] = set()
+        self._received_reports_hashes: dict[bytes, datetime.datetime] = dict()
         # Пакеты добавляются по очереди => отсортированный список
         self._sended_packets: list[Packet] = [] 
+
+        self._receive_broadcast_notify_worker = threading.Thread(
+            target=self.broadcast_receive_sended_pkts, daemon=True
+        )
+        self._stop_flag_worker = threading.Event()
+
+        self._receive_broadcast_notify_worker.start()
+
+    def broadcast_receive_sended_pkts(self):
+        queue = queue_packets.sended_packets_broadcaster.subscribe(
+            self.user_id, self.session_id
+        )
+
+        while not self._stop_flag_worker.is_set():
+            try:
+                sended_pkt = queue.get(timeout=5)
+                with self._lock_sended_pkts:
+                    self._sended_packets.append(sended_pkt)
+            except Empty:
+                continue
+
+        queue_packets.sended_packets_broadcaster.unsubscribe(
+            self.user_id, self.session_id
+        )
+
+    def destroy(self):
+        """
+        Завершает сессию (отключая ненужные потоки)
+        """
+        self._stop_flag_worker.set()
+        self._receive_broadcast_notify_worker.join()
 
     @staticmethod
     def _decode_payload(payload: bytes) -> str:
@@ -57,20 +89,22 @@ class UserSession:
     def _encode_payload(text_payload: str) -> bytes:
         encoded = text_payload.encode("cp1251", errors="xmlcharrefreplace")
         return encoded
+    
+    def _save_received_report(self, packet: Packet):
+        pkt_raw_hash = packet.hash()
+        expired = datetime.datetime.now() + datetime.timedelta(minutes=1)
+        with self._lock_received_reports_hashes:
+            self._received_reports_hashes[pkt_raw_hash] = expired
 
     def check_duplicate(self, packet: Packet) -> bool:
         """
-        True - если пакет уже ранее был получен данным UserSession, иначе False
+        True - если пакет REPORT уже ранее был получен данным UserSession, иначе False
         """
-        # FIXME: Сюда по факту попадают только RECEIVED_PACKETS_REPORT => мы ломаем всю логику проверки дубликатов
-        # Необходимо добавить таймер на существования кэша received-packets-report, после которого можно считать поступивший "дубликат" не дубликатом а полноправным пакетом, сообщающий о том, что нужные пакеты все равно не были доставлены
-        # Так же нужно учитывать, какие пакеты взапрямь уже были отправлены (их помещение в очередь не обозначает, что они тут же отправились)
-        if packet.msg_type == MessageType.RECEIVED_PACKETS_REPORT:
-            return False
-        
-        digest_packet = sha256(packet.to_bytes()).digest()
-        with self._lock_received_pkts_hashes:
-            return digest_packet in self._received_packets_hashes 
+        pkt_hash = packet.hash()
+        expired_cache = self._received_reports_hashes.get(pkt_hash)
+
+        with self._lock_received_reports_hashes:
+            return pkt_hash in self._received_reports_hashes and expired_cache is not None and expired_cache > datetime.datetime.now()
 
     def _call_handler(self, payload: str, pkt: Packet) -> tuple[str, ResponseType]:
         """Возвращает полученный payload от подходящего handler"""
@@ -185,8 +219,8 @@ class UserSession:
         self._logger.info(f"Кол-во пакетов: {len(response_packets)}")
         for pkt in response_packets:
             queue_packets.send_packets.put(pkt)
-            with self._lock_sended_pkts:
-                self._sended_packets.append(pkt)
+            # with self._lock_sended_pkts:
+            #     self._sended_packets.append(pkt)
 
     def __process_received_packets_report(self, payload: bytes, packet: Packet):
         # Структура такого пакета - если это первая часть отчета (отчет может быть разбит на несколько пакетов, если информация не влезла в один payload), то первые 2 байта - max_pkt_id, иначе это поле опускается
@@ -245,7 +279,7 @@ class UserSession:
             ">H", payload[:2]
         )[0]
         with self._lock_sended_pkts:
-            if max_pkt_id >= len(self._sended_packets):
+            if max_pkt_id >= len(self._sended_packets) - 1:
                 return
             # пакет с pkt_id = max_pkt_id пропускаем (добавляя + 1 к индексу) 
             repeat_pkts = self._sended_packets[max_pkt_id + 1:]
@@ -271,11 +305,11 @@ class UserSession:
             self.user_id, self.session_id, PacketErrorCodes.UNKNOWN_MSG_TYPE
         )
 
-    def start_process_packet(self, packet: Packet):
-        pkt_raw_hash = sha256(packet.to_bytes()).digest()
-        with self._lock_received_pkts_hashes:
-            self._received_packets_hashes.add(pkt_raw_hash)
-            
+    def start_session(self, packet: Packet):
+        self._pool.submit(self._process_packet, packet)
+
+    def start_process_report(self, packet: Packet):
+        self._save_received_report(packet)
         self._pool.submit(self._process_packet, packet)
 
     def send_ack_packet(self):

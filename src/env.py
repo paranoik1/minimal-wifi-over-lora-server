@@ -4,7 +4,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 DB_PATH = Path(__file__).parent / 'users.db'
-SOCKET_CACHE_PATH = os.getenv("SOCKET_CACHE_PATH")
+SOCKET_CACHE_PATH = os.getenv("SOCKET_CACHE_PATH", "")
 # Оказывается assert python автоматически может пропустить при вызове с доп опцией cli -O
 if not SOCKET_CACHE_PATH:
     raise RuntimeError("Не установлен SOCKET_CACHE_PATH")

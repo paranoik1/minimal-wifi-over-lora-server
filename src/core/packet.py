@@ -151,14 +151,16 @@ class Packet:
 
     def __len__(self):
         return len(self.to_bytes())
+    
+    def hash(self):
+        current_pkt_raw = self.to_bytes()
+        return sha256(current_pkt_raw).digest()
 
     def __eq__(self, other: object) -> bool:
         if not isinstance(other, Packet):
             raise NotImplementedError
         
-        current_pkt_raw = self.to_bytes()
-        other_pkt_raw = other.to_bytes()
-        return sha256(current_pkt_raw).digest() == sha256(other_pkt_raw).digest()
+        return self.hash() == other.hash()
 
     def __repr__(self) -> str:
         msg_type = MessageType(self.msg_type)

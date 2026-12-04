@@ -23,7 +23,7 @@ sys.path.append(str(BASE_DIR))
 
 from database import UserRepository, get_db
 from control_cache import SocketCommands
-from config import FLASK_SECRET_KEY, MASTER_KEY_ACCESS, SOCKET_CACHE_PATH
+from env import FLASK_SECRET_KEY, MASTER_KEY_ACCESS, SOCKET_CACHE_PATH
 
 
 app = Flask(

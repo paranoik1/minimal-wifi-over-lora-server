@@ -3,7 +3,7 @@ from sqlite3 import Connection
 import sqlite3
 
 from core.packet import Packet
-from config import DB_PATH
+from env import DB_PATH
 
 
 @contextmanager

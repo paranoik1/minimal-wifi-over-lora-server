@@ -1,4 +1,5 @@
 from concurrent.futures import Future, ThreadPoolExecutor
+import threading
 import time
 from typing import Callable
 import logging
@@ -6,6 +7,18 @@ import logging
 import lora.queue_packets as queue_packets
 from core.packet import MAX_PACKET_SIZE, Packet
 from .modules import LoRaModuleBase
+
+
+
+_stop_event = threading.Event()
+
+
+def stop_lora_managers():
+    _stop_event.set()
+
+
+def is_running() -> bool:
+    return not _stop_event.is_set()
 
 
 class _LoraBase:
@@ -36,7 +49,7 @@ class LoraReceiver(_LoraBase):
         return self._lora_module.read_packet()
 
     def _loop_receive_packets(self):
-        while True:
+        while is_running():
             packet = self._receive_packet()
             if not packet:
                 time.sleep(0.02)
@@ -52,7 +65,7 @@ class LoraSender(_LoraBase):
     MAX_RETRIES = 3
 
     def _loop_send_packets_from_queue(self):
-        while True:
+        while is_running():
             packet = queue_packets.send_packets.get()
             if not packet:
                 time.sleep(0.02)
@@ -68,13 +81,13 @@ class LoraSender(_LoraBase):
             success = False
             while self.MAX_RETRIES >= retries:
                 success = self._lora_module.send_packet(packet)
-                if not success:
-                    retries += 1
-                    self.logger.warning(f"Пакет не был отправлен, повторяем отправку. Попытка №{retries}")
-                    continue
+                if success:
+                    self.logger.info(f"Успешная отправка")
+                    queue_packets.sended_packets_broadcaster.push(packet)
+                    break
 
-                self.logger.info(f"Успешная отправка. Повторных попыток: {retries}")
-                break
+                retries += 1
+                self.logger.warning(f"Пакет не был отправлен, повторяем отправку. Попытка №{retries}")
             
             if not success:
                 self.logger.error("Не удалось отпраить пакет")

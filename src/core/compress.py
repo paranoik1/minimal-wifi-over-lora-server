@@ -68,7 +68,7 @@ class CompressionManager:
 
 
 # Использование
-markdown_dict_path = Path(__file__).parent.parent / "dicts" / "markdown-response.dict"
+markdown_dict_path = Path(__file__).parent.parent / "dicts" / "markdown.zdict"
 
 default_compressor = CompressionManager()
 markdown_compressor = CompressionManager(str(markdown_dict_path))
