@@ -1,19 +1,14 @@
-from core.compress import markdown_compressor
+import pytest
 from core.packet import MessageType, Packet, PacketFlags
 from user_session import UserSession, get_compressor
 from handlers import ResponseType
 
 
-def test_compress():
-    with open("response_test.md", "rb") as fp:
-        handler_response = fp.read()
+@pytest.mark.parametrize("response_type", [ResponseType.MARKDOWN, ResponseType.TEXT])
+def test_compress(response_type):
+    with open("response_test.md") as fp:
+        handler_response = fp.read().encode("cp1251", "xmlcharrefreplace")
 
-    response_type = ResponseType.MARKDOWN
-
-    # compressed1 = markdown_compressor.compress(response[:230])
-    # compressed2 = markdown_compressor.compress(response[230:245])
-    # decoded = markdown_compressor.decompress_frames(compressed1 + compressed2).decode("utf-8", errors="replace")
-    # print()
     req_pkt = Packet(0, 1, 1, "url".encode(), MessageType.RESPONSE_SERVER, 0)
     
     packets = UserSession(None, 1, 2)._create_response_packets(
@@ -30,7 +25,10 @@ def test_compress():
     for pkt in packets:
         compressed_result += pkt.payload
         if not is_full_compressed:
-            client_received_response += compressor.decompress_frames(pkt.payload)
+            if pkt.flags & PacketFlags.FLAG_COMPRESSED:
+                client_received_response += compressor.decompress_frames(pkt.payload)
+            else:
+                client_received_response += pkt.payload
 
     if is_full_compressed:
         client_received_response = compressor.decompress(compressed_result)

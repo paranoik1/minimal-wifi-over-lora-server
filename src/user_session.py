@@ -131,37 +131,47 @@ class UserSession:
             response = compressor.compress(response)
             is_full_compress = True
 
-        compressed_chunks: list[bytes] = []
+        chunks: list[tuple[bytes, int]] = []
+
         max_chunk_size = self.MAX_CHUNK_PAYLOAD_SIZE
         for i in range(0, len(response), max_chunk_size):
             # если сущесвутет весь сжатый response - не занимаемся повторным сжатием чанков
             # и добавляем чанк в compressed_chunks как есть
             # в противном случае - сжимаем чанк и добавляем в список compressed_chunks
             chunk_raw = response[i:i+max_chunk_size]
+            flags = PacketFlags.FLAG_COMPRESSED
 
             if not is_full_compress:
-                # К примеру, Тип: чтобы определять, какой compressor стоит использовать для него
-                chunk_raw = compressor.compress(chunk_raw)
+                compressed_chunk_raw = compressor.compress(chunk_raw)
+                if len(compressed_chunk_raw) >= len(chunk_raw):
+                    flags = 0
+                    self._logger.warning(
+                        f"Compressor плохо справляется (chunk_raw = {len(chunk_raw)}, compressed={len(compressed_chunk_raw)}, compressor = {response_type})"
+                    )
+                else:
+                    chunk_raw = compressed_chunk_raw
 
-            compressed_chunks.append(chunk_raw)
+            chunks.append((chunk_raw, flags))
 
         packets: list[Packet] = []
         pkt_current_id = 0
         chunk_idx = 0
         # формируем пакеты на основе полученных чанков
-        while chunk_idx < len(compressed_chunks):
-            pkt_flags = PacketFlags.FLAG_COMPRESSED
-            payload = compressed_chunks[chunk_idx]
+        while chunk_idx < len(chunks):
+            payload, pkt_flags = chunks[chunk_idx]
             chunk_idx += 1
 
-            while chunk_idx < len(compressed_chunks):
-                next_chunk = compressed_chunks[chunk_idx]
+            while chunk_idx < len(chunks):
+                next_chunk, next_flags = chunks[chunk_idx]
+                if not (next_flags & PacketFlags.FLAG_COMPRESSED):
+                    break
+                
                 if len(payload) + len(next_chunk) > max_chunk_size:
                     break
                 payload += next_chunk
                 chunk_idx += 1
 
-            if chunk_idx >= len(compressed_chunks):
+            if chunk_idx >= len(chunks):
                 pkt_flags |= PacketFlags.FLAG_FINAL_PACKET
 
             if len(payload) > max_chunk_size:
