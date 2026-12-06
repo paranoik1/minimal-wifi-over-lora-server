@@ -82,7 +82,7 @@ class LoraSender(_LoraBase):
             while self.MAX_RETRIES >= retries:
                 success = self._lora_module.send_packet(packet)
                 if success:
-                    self.logger.info(f"Успешная отправка")
+                    self.logger.info(f"Успешная отправка: ({packet.pkt_id} - {packet.length_payload} B)")
                     queue_packets.sended_packets_broadcaster.push(packet)
                     break
 
@@ -92,7 +92,8 @@ class LoraSender(_LoraBase):
             if not success:
                 self.logger.error("Не удалось отпраить пакет")
 
-            time.sleep(10)
+            # При level air late 336 bp/s (бит/с) отправка пакета в 230 байт занимает ~5.47 секунд
+            time.sleep(5.5)
 
     def start(self):
         self._start(self._loop_send_packets_from_queue)

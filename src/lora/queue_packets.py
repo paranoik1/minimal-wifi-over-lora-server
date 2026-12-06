@@ -16,7 +16,7 @@ class SendedPacketsBroadcaster:
     def push(self, pkt: Packet):
         self.sended_pkts.put_nowait(pkt)
 
-    def subscribe(self, user_id: int, session_id: int) -> Queue:
+    def subscribe(self, user_id: int, session_id: int) -> Queue[Packet]:
         queue: Queue[Packet] = Queue()
         key = user_id, session_id
         if key in self.subscribers:

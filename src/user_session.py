@@ -44,7 +44,7 @@ class UserSession:
 
         self._received_reports_hashes: dict[bytes, datetime.datetime] = dict()
         # Пакеты добавляются по очереди => отсортированный список
-        self._sended_packets: list[Packet] = [] 
+        self._sended_pkts_graph: dict[int, Packet] = dict()
 
         self._receive_broadcast_notify_worker = threading.Thread(
             target=self.broadcast_receive_sended_pkts, daemon=True
@@ -62,7 +62,7 @@ class UserSession:
             try:
                 sended_pkt = queue.get(timeout=5)
                 with self._lock_sended_pkts:
-                    self._sended_packets.append(sended_pkt)
+                    self._sended_pkts_graph[sended_pkt.pkt_id] = sended_pkt
             except Empty:
                 continue
 
@@ -92,7 +92,7 @@ class UserSession:
     
     def _save_received_report(self, packet: Packet):
         pkt_raw_hash = packet.hash()
-        expired = datetime.datetime.now() + datetime.timedelta(minutes=1)
+        expired = datetime.datetime.now() + datetime.timedelta(seconds=25)
         with self._lock_received_reports_hashes:
             self._received_reports_hashes[pkt_raw_hash] = expired
 
@@ -132,66 +132,68 @@ class UserSession:
             is_full_compress = True
 
         chunks: list[tuple[bytes, int]] = []
-
         max_chunk_size = self.MAX_CHUNK_PAYLOAD_SIZE
-        for i in range(0, len(response), max_chunk_size):
-            # если сущесвутет весь сжатый response - не занимаемся повторным сжатием чанков
-            # и добавляем чанк в compressed_chunks как есть
-            # в противном случае - сжимаем чанк и добавляем в список compressed_chunks
-            chunk_raw = response[i:i+max_chunk_size]
-            flags = PacketFlags.FLAG_COMPRESSED
+        if is_full_compress:
+            # Весь response уже сжат. Просто режем сжатый поток на пакеты.
+            for i in range(0, len(response), max_chunk_size):
+                chunks.append((
+                    response[i:i + max_chunk_size],
+                    PacketFlags.FLAG_COMPRESSED,
+                ))
+        else:
+            offset = 0
+            step = 18
 
-            if not is_full_compress:
-                compressed_chunk_raw = compressor.compress(chunk_raw)
-                if len(compressed_chunk_raw) >= len(chunk_raw):
-                    flags = 0
-                    self._logger.warning(
-                        f"Compressor плохо справляется (chunk_raw = {len(chunk_raw)}, compressed={len(compressed_chunk_raw)}, compressor = {response_type})"
-                    )
+            while offset < len(response):
+                # Базовый вариант: несжатый чанк, который точно помещается.
+                raw = response[offset:offset + max_chunk_size]
+                best_chunk = raw
+                best_flags = 0
+
+                # Пробуем постепенно увеличить исходный чанк.
+                candidate_size = max_chunk_size + step
+
+                while offset + candidate_size <= len(response):
+                    candidate = response[offset:offset + candidate_size]
+                    compressed = compressor.compress(candidate)
+
+                    if len(compressed) > max_chunk_size:
+                        break
+
+                    # Берём сжатый вариант, только если он помещается
+                    # и действительно выгоднее исходного.
+                    if len(compressed) < len(candidate):
+                        best_chunk = compressed
+                        best_flags = PacketFlags.FLAG_COMPRESSED
+                        candidate_size += 1
+                    else:
+                        break
+
+                chunks.append((best_chunk, best_flags))
+
+                # Если сохранили сжатый чанк — пропускаем весь его исходный диапазон.
+                # Иначе пропускаем только размер несжатого чанка.
+                if best_flags & PacketFlags.FLAG_COMPRESSED:
+                    offset += candidate_size - 1
                 else:
-                    chunk_raw = compressed_chunk_raw
+                    offset += len(raw)
 
-            chunks.append((chunk_raw, flags))
-
-        packets: list[Packet] = []
-        pkt_current_id = 0
-        chunk_idx = 0
-        # формируем пакеты на основе полученных чанков
-        while chunk_idx < len(chunks):
-            payload, pkt_flags = chunks[chunk_idx]
-            chunk_idx += 1
-
-            while chunk_idx < len(chunks):
-                next_chunk, next_flags = chunks[chunk_idx]
-                if not (next_flags & PacketFlags.FLAG_COMPRESSED):
-                    break
-                
-                if len(payload) + len(next_chunk) > max_chunk_size:
-                    break
-                payload += next_chunk
-                chunk_idx += 1
-
-            if chunk_idx >= len(chunks):
-                pkt_flags |= PacketFlags.FLAG_FINAL_PACKET
-
-            if len(payload) > max_chunk_size:
-                raise RuntimeError(
-                    f"chunk стал больше {max_chunk_size} байт ({len(payload)})"
-                )
-
+        packets = []
+        for pkt_id, data in enumerate(chunks):
+            chunk, flags = data
+            if pkt_id == len(chunks) - 1:
+                flags |= PacketFlags.FLAG_FINAL_PACKET
+    
             packet = Packet(
-                pkt_current_id,
+                pkt_id,
                 self.user_id,
                 self.session_id,
-                payload,
+                chunk,
                 MessageType.RESPONSE_SERVER,
-                pkt_flags,
+                flags,
             )
-            pkt_current_id += 1
 
             packets.append(packet)
-            if pkt_flags & PacketFlags.FLAG_FINAL_PACKET:
-                break
 
         return packets
 
@@ -229,8 +231,6 @@ class UserSession:
         self._logger.info(f"Кол-во пакетов: {len(response_packets)}")
         for pkt in response_packets:
             queue_packets.send_packets.put(pkt)
-            # with self._lock_sended_pkts:
-            #     self._sended_packets.append(pkt)
 
     def __process_received_packets_report(self, payload: bytes, packet: Packet):
         # Структура такого пакета - если это первая часть отчета (отчет может быть разбит на несколько пакетов, если информация не влезла в один payload), то первые 2 байта - max_pkt_id, иначе это поле опускается
@@ -250,10 +250,8 @@ class UserSession:
             Если да - получаем этот пакет из `self._sended_packets` и отправляем повторно 
             """
             with self._lock_sended_pkts:
-                # Пакеты добавляются по очереди => отсортированный список
-                if pkt_id < len(self._sended_packets): # пакет с этим id еще не был отправлен
-                    packet = self._sended_packets[pkt_id]
-                    queue_packets.send_packets.put_nowait(packet)
+                if pkt_id in self._sended_pkts_graph:
+                    queue_packets.send_packets.put_nowait(self._sended_pkts_graph[pkt_id])
 
         for pkt_id_or_range in pkts_range:
             if "-" not in pkt_id_or_range:
@@ -285,14 +283,18 @@ class UserSession:
         # Проверяем, отправляли ли мы пакеты, которые стоят выше max_pkt_id
         # Если нет, пропускаем шаг
         # В ином случае отправляем все выше стоящие пакеты по новой
-        max_pkt_id = struct.unpack(
+        received_max_pkt_id = struct.unpack(
             ">H", payload[:2]
         )[0]
         with self._lock_sended_pkts:
-            if max_pkt_id >= len(self._sended_packets) - 1:
+            sended_max_pkt_id = max(self._sended_pkts_graph.keys())
+            if received_max_pkt_id >= sended_max_pkt_id:
                 return
-            # пакет с pkt_id = max_pkt_id пропускаем (добавляя + 1 к индексу) 
-            repeat_pkts = self._sended_packets[max_pkt_id + 1:]
+            # пакет с pkt_id = max_pkt_id пропускаем (добавляя + 1 к индексу)
+            repeat_pkts: list[Packet] = [] 
+            for pkt_id, pkt in self._sended_pkts_graph.items():
+                if pkt_id > received_max_pkt_id:
+                    repeat_pkts.append(pkt)
         
         for repeat_pkt in repeat_pkts:
             queue_packets.send_packets.put_nowait(repeat_pkt)
