@@ -1,0 +1,17 @@
+[Unit]
+Description=Minimal Wi-Fi over LoRa Server
+Documentation=https://github.com/paranoik1/minimal-wifi-over-lora-server
+After=network.target
+Wants=network-online.target
+
+[Service]
+WorkingDirectory=/opt/minimal-wifi-over-lora-server
+ExecStart=python src/main.py
+
+# Перезапускать сервис при любом сбое (кроме чистого выхода).
+Restart=on-failure
+# Ждать 5 секунд перед перезапуском.
+RestartSec=5s
+
+[Install]
+WantedBy=multi-user.target
