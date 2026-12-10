@@ -120,24 +120,19 @@ class UserSession:
         # Проверяем флаг FLAG_RESPONSE_NEDDED_FULL_PAYLOAD_COMPRESSED
         # если он активен, то сжимаем весь response сразу
         # иначе - compressed_response = None, что свидетельсвует о том, что флаг не активен
-        original_response = response
         compressor = get_compressor(response_type)
+        chunks: list[tuple[bytes, int]] = []
+        max_chunk_size = self.MAX_CHUNK_PAYLOAD_SIZE
 
-        is_full_compress = False
         if (
             request_packet.flags
             & PacketFlags.FLAG_RESPONSE_NEEDED_FULL_PAYLOAD_COMPRESSED
         ):
-            response = compressor.compress(response)
-            is_full_compress = True
-
-        chunks: list[tuple[bytes, int]] = []
-        max_chunk_size = self.MAX_CHUNK_PAYLOAD_SIZE
-        if is_full_compress:
+            compressed_response = compressor.compress(response)
             # Весь response уже сжат. Просто режем сжатый поток на пакеты.
-            for i in range(0, len(response), max_chunk_size):
+            for i in range(0, len(compressed_response), max_chunk_size):
                 chunks.append((
-                    response[i:i + max_chunk_size],
+                    compressed_response[i:i + max_chunk_size],
                     PacketFlags.FLAG_COMPRESSED,
                 ))
         else:
