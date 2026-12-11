@@ -6,7 +6,7 @@ Wants=network-online.target
 
 [Service]
 WorkingDirectory=/opt/minimal-wifi-over-lora-server
-Environment=LORA_POWER_DBM=22
+Environment=LORA_POWER_DBM=22 DEBUG_MODE=0
 ExecStart=python src/main.py
 
 # Перезапускать сервис при любом сбое (кроме чистого выхода).
