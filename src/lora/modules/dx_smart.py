@@ -1,3 +1,4 @@
+from copy import deepcopy
 import time
 import logging
 import threading
@@ -6,13 +7,38 @@ import serial
 
 from core.packet import MAGIC_BYTES, CRCNotMatchedError, MagicBytesMatchedError, Packet, MAX_PACKET_PAYLOAD_SIZE, METADATA_PACKET_SIZE, BYTES_AFTER_PAYLOAD, UnknownMessageType
 from .base import LoRaModuleBase, LoRaConfig
+from lora.utils import calculate_time_on_air
 
 logger = logging.getLogger(__name__)
+
+
+# CR хранится как число: знаменатель минус числитель (например, 4/8 -> 8 - 4 = 4).
+CONFIG_TABLE = {
+    0: (11, 125, 4),
+    1: (11, 250, 1),
+    2: (11, 500, 1),
+    3: (8, 250, 1),
+    4: (8, 500, 2),
+    5: (7, 500, 2),
+    6: (6, 500, 1),
+    7: (5, 500, 1),
+}
+
+
+
+def get_params(level: int) -> tuple[int, int, int]:
+    """Возвращает (SF, BW, CR)."""
+    if not isinstance(level, int) or not 0 <= level < len(CONFIG_TABLE):
+        raise ValueError("Уровень должен быть целым числом от 0 до 7.")
+
+    return CONFIG_TABLE[level]
+
 
 
 class DxSmartModule(LoRaModuleBase):
     metadata_size = METADATA_PACKET_SIZE
     after_payload_size = BYTES_AFTER_PAYLOAD
+    preambule_length = 12
 
     def __init__(self, serial_port: str, baudrate: int, **serial_kwargs):
         self._lock_serial = threading.Lock()
@@ -22,6 +48,85 @@ class DxSmartModule(LoRaModuleBase):
 
         # Отличие от bytes в том, что объект изменяем и он не пересоздается при добавлении к нему новых байт (проверяется с помощью id())
         self._rx = bytearray()
+        self._config: LoRaConfig | None = None
+
+    def wait_transmit(self, length_payload_transmiting: int) -> None:
+        if not self._config:
+            raise ValueError("Конфигурация модуля не определена")
+        
+        if not self._config.cr or not self._config.sf or not self._config.bw:
+            raise ValueError('Для расчет time on air необходимо знать SF/BW/CR')
+        
+        time_sec = calculate_time_on_air(
+            sf=self._config.sf, 
+            bw=int(self._config.bw), 
+            preamble_length=self.preambule_length, 
+            payload_len=length_payload_transmiting, 
+            cr=self._config.cr,
+            crc=0, 
+            implicit_header=0, 
+            de=1
+        )
+        time_rounded = round(time_sec, 2)
+        # Power dBm не влияет на time on air
+        logger.debug(f"time on air (rounded) = {time_rounded}")
+        time.sleep(time_rounded + 0.3)
+
+    
+    ######### Конфигурация
+    def configure(self, config: LoRaConfig) -> None:
+        self._config = deepcopy(config)
+        if config.level_air_rate is None:
+            raise ValueError("DXSmart ожидает level_air_rate")
+        
+        sf, bw, cr = get_params(config.level_air_rate)
+        self._config.bw = bw
+        self._config.cr = cr
+        self._config.sf = sf
+
+        with self._lock_serial:
+            if not self._at_enter():
+                raise RuntimeError("DxSmartModule: failed to enter AT mode")
+
+            try:
+                freq  = config.freq
+                power = config.power_dbm
+                level = config.level_air_rate
+
+                self._at_set("MODE",    "0")   # transparent
+                self._at_set("SLEEP",   "2")   # always RX
+                self._at_set("PACKET",  "3")   # 230 B
+                self._at_set("KEY",  "0")  
+                self._at_set("DRSSI",   "0")   # RSSI последним байтом НЕ ставить
+                # self._at_set("IQ",      "1")
+                # self._at_set("CRC",     "1")
+                self._at_set("OPENKEY", "0")   # отключаем проприетарное шифрование
+
+                if level is not None:
+                    self._lora_set_level_air_rate(level)  # SF11/BW500/CR4/5
+                if power is not None:
+                    self._lora_set_power(power)
+                if freq is not None:
+                    self._lora_set_freq(freq)             # CHANNEL3C при 910.15 МГц
+
+                status, response = self._at_cmd("AT+HELP")
+                if status == "OK":
+                    logger.info(f"CONFIG: \n{response}")
+                else:
+                    logger.warning(f"Не удалось получить информацию о конфигурации LoRa: {response!r}")
+                # Модулю нужно время после смены настроек
+                time.sleep(0.8)
+            except Exception:
+                logger.exception("Ошибка конфигурации DX-SMART")
+            finally:
+                status, _ = self._at_cmd("AT+RESET")
+                if status != 'OK':
+                    raise RuntimeError("Не удалось применить настройки и войти в режим передачи данных")
+                
+                self._at_line()
+                # if not self._at_exit():
+                    # logger.error("DxSmartModule: failed to exit AT mode")
+
 
     ############# Чтение и запись
     def _read_at_least(self, size: int) -> bool:
@@ -88,7 +193,6 @@ class DxSmartModule(LoRaModuleBase):
         with self._lock_serial:
             written = self._ser.write(packet_raw)
         if written == len(packet_raw):
-            time.sleep(0.4)
             return True
         return False
 
@@ -225,48 +329,3 @@ class DxSmartModule(LoRaModuleBase):
 
     def _lora_set_level_air_rate(self, level: int) -> None:
         self._at_set("LEVEL", str(int(level)))
-        
-    ######### Конфигурация
-    def configure(self, config: LoRaConfig) -> None:
-        with self._lock_serial:
-            if not self._at_enter():
-                raise RuntimeError("DxSmartModule: failed to enter AT mode")
-
-            try:
-                freq  = config.freq
-                power = config.power_dbm
-                level = config.level_air_rate
-
-                self._at_set("MODE",    "0")   # transparent
-                self._at_set("SLEEP",   "2")   # always RX
-                self._at_set("PACKET",  "3")   # 230 B
-                self._at_set("KEY",  "0")  
-                self._at_set("DRSSI",   "0")   # RSSI последним байтом
-                # self._at_set("IQ",      "1")
-                # self._at_set("CRC",     "1")
-                self._at_set("OPENKEY", "0")   # отключаем проприетарное шифрование
-
-                if level is not None:
-                    self._lora_set_level_air_rate(level)  # SF11/BW500/CR4/5
-                if power is not None:
-                    self._lora_set_power(power)
-                if freq is not None:
-                    self._lora_set_freq(freq)             # CHANNEL3C при 910.15 МГц
-
-                status, response = self._at_cmd("AT+HELP")
-                if status == "OK":
-                    logger.info(f"CONFIG: \n{response}")
-                else:
-                    logger.warning(f"Не удалось получить информацию о конфигурации LoRa: {response!r}")
-                # Модулю нужно время после смены настроек
-                time.sleep(0.8)
-            except Exception:
-                logger.exception("Ошибка конфигурации DX-SMART")
-            finally:
-                status, _ = self._at_cmd("AT+RESET")
-                if status != 'OK':
-                    raise RuntimeError("Не удалось применить настройки и войти в режим передачи данных")
-                
-                self._at_line()
-                # if not self._at_exit():
-                    # logger.error("DxSmartModule: failed to exit AT mode")

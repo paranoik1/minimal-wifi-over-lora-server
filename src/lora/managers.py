@@ -91,9 +91,10 @@ class LoraSender(_LoraBase):
             
             if not success:
                 self.logger.error("Не удалось отпраить пакет")
+                continue
 
             # При level air late 336 bp/s (бит/с) отправка пакета в 230 байт занимает ~5.47 секунд
-            time.sleep(5.5)
+            self._lora_module.wait_transmit(len(packet))
 
     def start(self):
         self._start(self._loop_send_packets_from_queue)
