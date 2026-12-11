@@ -39,13 +39,19 @@ logging.getLogger("faker").setLevel(logging.ERROR)
 
 
 def lora_init(thread_pool: ThreadPoolExecutor):
-    from lora.modules.dx_smart import DxSmartModule, LoRaConfig
+    from dataclasses import replace
+    from env import LORA_CONFIG
+    from lora.modules.dx_smart import DxSmartModule
 
     tty_usb = os.getenv("UART")
     if tty_usb == None:
         raise RuntimeError("не установлен UART порт")
 
-    config = LoRaConfig(freq=435.15, power_dbm=10, level_air_rate=0)
+    # Настройки, специфичные для DX-SMART
+    config = replace(
+        LORA_CONFIG,
+        level_air_rate=int(os.getenv("LORA_LEVEL_AIR_RATE", "0")),
+    )
     lora_module = DxSmartModule(tty_usb, 9600)
     lora_module.configure(config)
 

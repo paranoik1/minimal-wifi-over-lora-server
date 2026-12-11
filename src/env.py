@@ -1,6 +1,10 @@
 import os
 from pathlib import Path
+
 from dotenv import load_dotenv
+
+from lora.modules import LoRaConfig
+
 load_dotenv()
 
 DB_PATH = Path(__file__).parent / 'users.db'
@@ -20,3 +24,11 @@ if not MASTER_KEY_ACCESS:
 
 
 DEBUG_MODE = os.getenv("DEBUG_MODE", False)
+
+# Общие параметры радиоканала LoRa.
+# Настройки конкретного модуля (например, level_air_rate для DX-SMART)
+# подтягиваются внутри lora_init в main.py.
+LORA_CONFIG = LoRaConfig(
+    freq=float(os.getenv("LORA_FREQ", "435.15")),
+    power_dbm=int(os.getenv("LORA_POWER_DBM", "10")),
+)

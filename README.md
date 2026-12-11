@@ -68,6 +68,9 @@ sudo journalctl -u minimal-wifi-over-lora.service -f
 | `FLASK_SECRET_KEY` | да | Ключ шифрования сессий Flask (админ-панель) | `change-me` |
 | `FLASK_MASTER_KEY_ACCESS` | да | Ключ входа в админ-панель | `change-me-too` |
 | `UART` | да | Путь к UART-устройству LoRa-модуля. Без неё `main.py` падает с `RuntimeError`. | `/dev/ttyUSB0` |
+| `LORA_FREQ` | нет | Частота LoRa, МГц | `435.15` |
+| `LORA_POWER_DBM` | нет | Мощность передачи LoRa, дБм | `10` |
+| `LORA_LEVEL_AIR_RATE` | нет | Уровень скорости обмена (специфично для DX-SMART) | `0` |
 | `SOCKET_CACHE_PATH` | да | Путь к Unix-сокету для общения веб-панели и LoRa-сервера (сброс кэша пользователей) | `/tmp/cache_control.socket` |
 
 
