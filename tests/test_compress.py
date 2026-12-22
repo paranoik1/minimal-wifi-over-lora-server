@@ -1,46 +1,54 @@
+from pathlib import Path
+
 import pytest
-from core.packet import MessageType, Packet, PacketFlags
-from user_session import UserSession, get_compressor
-from handlers import ResponseType
+
+from core.compress import CompressionManager
 
 
-@pytest.mark.parametrize("response_type", [ResponseType.MARKDOWN, ResponseType.TEXT])
-def test_compress(response_type):
-    with open("response_test.md") as fp:
-        handler_response = fp.read().encode("cp1251", "xmlcharrefreplace")
+BASE_DIR = Path(__file__).parent
+DICT_DIR = BASE_DIR.parent / "src/dicts"
 
-    req_pkt = Packet(0, 1, 1, "url".encode(), MessageType.MSG_REQUEST, 0)
-    
-    packets = UserSession(None, 1, 1)._create_response_packets(
-        req_pkt,
-        handler_response,
-        response_type
-    )
-    
-    avg_length = 0
-    for pkt in packets:
-        avg_length += pkt.length_payload
+DICT_FILES = sorted(DICT_DIR.glob("*.zdict"))
 
-    avg_length /= len(packets)
-    assert packets[-1].flags & PacketFlags.FLAG_FINAL_PACKET
+RESPONSE_FILES = [
+    "response_test.md",
+    "response_test2.md",
+]
+CHUNK_SIZE = 220
 
-    print("Кол-во пакетов:", len(packets), "\nAVG:", round(avg_length, 2))
-    compressor = get_compressor(response_type)
 
-    is_full_compressed = bool(req_pkt.flags & PacketFlags.FLAG_RESPONSE_NEEDED_FULL_PAYLOAD_COMPRESSED)
+def split_chunks(data: bytes, chunk_size: int) -> list[bytes]:
+    return [
+        data[i : i + chunk_size]
+        for i in range(0, len(data), chunk_size)
+    ]
 
-    client_received_response = b""
-    compressed_result = b""
-    for pkt in packets:
-        compressed_result += pkt.payload
-        if not is_full_compressed:
-            if pkt.flags & PacketFlags.FLAG_COMPRESSED:
-                client_received_response += compressor.decompress_frames(pkt.payload)
-            else:
-                client_received_response += pkt.payload
 
-    if is_full_compressed:
-        client_received_response = compressor.decompress(compressed_result)
+@pytest.mark.parametrize("response_name", RESPONSE_FILES)
+def test_compare_markdown_dictionary_versions(response_name):
+    response_text = Path(BASE_DIR / response_name).read_text()
+    response = response_text.encode("cp1251", "xmlcharrefreplace")
+    chunks = split_chunks(response, CHUNK_SIZE)
 
-    print(f"{len(client_received_response) = }\n{len(handler_response) = }\n{len(compressed_result) = }\nis_equal =", client_received_response == handler_response)
-    assert client_received_response == handler_response
+    results = {}
+
+    for dict_path in DICT_FILES:
+        compressor = CompressionManager(dict_path=str(dict_path))
+
+        compressed_chunks = [compressor.compress(chunk) for chunk in chunks]
+
+        # Убеждаемся, что каждый сжатый чанк корректно распаковывается.
+        restored = b"".join(
+            compressor.decompress_frames(chunk) for chunk in compressed_chunks
+        )
+        assert restored == response, (
+            f"Ошибка распаковки со словарём {dict_path.name}"
+        )
+
+        compressed_size = sum(map(len, compressed_chunks))
+        results[dict_path.name] = compressed_size
+
+    print(f"\n{response_name}: {len(response)} байт, чанков: {len(chunks)}")
+    for dict_name, size in results.items():
+        ratio = size / len(response) if response else 0
+        print(f"  {dict_name}: {size} байт, {ratio:.1%} от исходного размера")
