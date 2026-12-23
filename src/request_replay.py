@@ -24,6 +24,7 @@ class RequestIdGuard:
             [], AbstractContextManager[Connection]
         ],
     ):
+        # FIXME: self._seen_packets может очень быстро переполниться. А так же похожую информацию уже хранят UserSession объекты (_received_reports_hashes - только репорты). А может и не так критично все таки?
         self._db_factory = connection_db_factory
         self._lock = threading.Lock()
         self._last_req_ids: dict[int, int | None] = {}
