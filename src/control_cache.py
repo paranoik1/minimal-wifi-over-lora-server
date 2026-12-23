@@ -47,7 +47,10 @@ stop_event = threading.Event()
 def stop_listen_socket():
     stop_event.set()
 
-def start_listen_socket(cache: UserIdsCache):
+def start_listen_socket(
+    cache: UserIdsCache,
+    on_reload=None,
+):
     if os.path.exists(SOCKET_CACHE_PATH):
         os.remove(SOCKET_CACHE_PATH)
 
@@ -67,6 +70,8 @@ def start_listen_socket(cache: UserIdsCache):
                 command = msg.decode()
                 if command == SocketCommands.RELOAD_USERS_CACHE:
                     cache.update_users_ids()
+                    if on_reload is not None:
+                        on_reload()
                     conn.sendall("OK".encode())
                 else:
                     conn.sendall("?".encode())

@@ -12,7 +12,7 @@ from core.packet import MessageType
 from lora.managers import LoraReceiver, LoraSender, stop_lora_managers
 from lora.queue_packets import received_packets
 from session_manager import UserSessionManager
-from database import init_db
+from database import get_db, init_db
 from control_cache import UserIdsCache, UserIdsCacheProtocol, start_listen_socket, stop_listen_socket
 
 
@@ -68,12 +68,17 @@ def main_loop(user_session_manager: UserSessionManager, cache: UserIdsCacheProto
 
     while not stop_event.is_set():
         try:
-            pkt = received_packets.get(timeout=5)
+            pkt = received_packets.get(timeout=2)
         except queue.Empty:
             continue
         
         if pkt.user_id not in cache.get_users_ids():
             logger.info("Получили пакет от неизвестного пользователя...")
+            logger.debug(pkt)
+            continue
+
+        if not user_session_manager.check_request_id(pkt):
+            logger.info("Отклонён пакет с повторным или некорректным req_id...")
             logger.debug(pkt)
             continue
 
@@ -120,7 +125,7 @@ def main_loop(user_session_manager: UserSessionManager, cache: UserIdsCacheProto
                 )
 
                 user_session.start_session(pkt)
-                user_session.send_ack_packet()
+                user_session.send_ack_packet(pkt.req_id)
                 continue
 
 
@@ -132,11 +137,15 @@ if __name__ == '__main__':
 
     lora_init(lora_thread_pool)
     cache = UserIdsCache()
+    user_session_manager = UserSessionManager(sessions_thread_pool, get_db)
 
-    socket_listen_thread = threading.Thread(target=start_listen_socket, args=[cache], daemon=True)
+    socket_listen_thread = threading.Thread(
+        target=start_listen_socket,
+        args=[cache],
+        kwargs={"on_reload": user_session_manager.clear_request_id_cache},
+        daemon=True,
+    )
     socket_listen_thread.start()
-
-    user_session_manager = UserSessionManager(sessions_thread_pool)
 
     try:
         main_loop(user_session_manager, cache)

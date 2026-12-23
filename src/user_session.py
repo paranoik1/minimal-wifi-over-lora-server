@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 import lora.queue_packets as queue_packets
 from core.compress import CompressionManager, default_compressor, markdown_compressor
 from core.packet import MessageType, Packet, PacketErrorCodes, PacketFlags, MAX_PACKET_PAYLOAD_SIZE
-from core.security import decrypt_payload, encrypt_payload
+from security import SecurityManager
 from handlers import get_all_handlers, HandlerPayloadError, ResponseType
 
 
@@ -31,9 +31,10 @@ def get_compressor(response_type: ResponseType) -> CompressionManager:
 
 
 class UserSession:
-    MAX_CHUNK_PAYLOAD_SIZE = MAX_PACKET_PAYLOAD_SIZE
+    # В payload пакета должен поместиться шифротекст вместе с AEAD-тегом.
+    MAX_CHUNK_PAYLOAD_SIZE = MAX_PACKET_PAYLOAD_SIZE - SecurityManager.TAG_SIZE
 
-    def __init__(self, thread_pool: ThreadPoolExecutor, user_id: int, session_id: int):
+    def __init__(self, thread_pool: ThreadPoolExecutor, user_id: int, session_id: int, security_manager: SecurityManager):
         self.user_id = user_id
         self.session_id = session_id
         self._pool = thread_pool
@@ -52,6 +53,7 @@ class UserSession:
         self._stop_flag_worker = threading.Event()
 
         self._receive_broadcast_notify_worker.start()
+        self.security_manager = security_manager
 
     def broadcast_receive_sended_pkts(self):
         queue = queue_packets.sended_packets_broadcaster.subscribe(
@@ -60,7 +62,7 @@ class UserSession:
 
         while not self._stop_flag_worker.is_set():
             try:
-                sended_pkt = queue.get(timeout=5)
+                sended_pkt = queue.get(timeout=2)
                 with self._lock_sended_pkts:
                     self._sended_pkts_graph[sended_pkt.pkt_id] = sended_pkt
             except Empty:
@@ -186,6 +188,7 @@ class UserSession:
                 chunk,
                 MessageType.RESPONSE_SERVER,
                 flags,
+                request_packet.req_id,
             )
 
             packets.append(packet)
@@ -199,17 +202,15 @@ class UserSession:
         except ValueError as ex:
             self._logger.error(f"Ошибка call_handler: {ex}")
             self.send_error_packet(
-                self.user_id,
-                self.session_id,
                 PacketErrorCodes.UNKNOWN_PAYLOAD_COMMAND,
+                packet.req_id,
             )
             return
         except HandlerPayloadError as ex:
             self._logger.error(f"Ошибка во время выполнения handler: {ex}")
             self.send_error_packet(
-                self.user_id,
-                self.session_id,
                 PacketErrorCodes.FAILED_CALL_HANDLER_PAYLOAD,
+                packet.req_id,
             )
             return
         except:
@@ -222,6 +223,7 @@ class UserSession:
             )
         except Exception:
             self._logger.exception("Ошибка: ")
+            return
 
         self._logger.info(f"Кол-во пакетов: {len(response_packets)}")
         for pkt in response_packets:
@@ -297,7 +299,11 @@ class UserSession:
     def _process_packet(self, packet: Packet):
         self._logger.info(f"Начинаем обработку пакета: {packet}")
 
-        payload = decrypt_payload(packet.payload)
+        payload = self.security_manager.decrypt_payload_packet(packet)
+        if payload is None:
+            self._logger.debug("Повреждённый пакет...")
+            return
+        
         if packet.flags & PacketFlags.FLAG_COMPRESSED:
             compressor = get_compressor(ResponseType.TEXT)
             payload = compressor.decompress(payload)
@@ -309,7 +315,8 @@ class UserSession:
             return self.__process_received_packets_report(payload, packet)
 
         self.send_error_packet(
-            self.user_id, self.session_id, PacketErrorCodes.UNKNOWN_MSG_TYPE
+            PacketErrorCodes.UNKNOWN_MSG_TYPE,
+            packet.req_id,
         )
 
     def start_session(self, packet: Packet):
@@ -319,24 +326,31 @@ class UserSession:
         self._save_received_report(packet)
         self._pool.submit(self._process_packet, packet)
 
-    def send_ack_packet(self):
-        payload = encrypt_payload(self._encode_payload("OK"))
+    def send_ack_packet(self, req_id: int):
+        payload = self._encode_payload("OK")
         ack_packet = Packet(
-            0, self.user_id, self.session_id, payload, 
-            MessageType.ACK_SERVER, 0
+            pkt_id=0,
+            user_id=self.user_id,
+            session_id=self.session_id,
+            payload=payload,
+            msg_type=MessageType.ACK_SERVER,
+            flags=0,
+            req_id=req_id,
         )
+        self.security_manager.encrypt_packet(ack_packet)
         queue_packets.send_packets.put(ack_packet)
 
-    @staticmethod
-    def send_error_packet(user_id: int, session_id: int, error_code: int):
+    def send_error_packet(self, error_code: int, req_id: int):
         payload = UserSession._encode_payload(str(error_code))
 
         error_packet = Packet(
-            id=0,
-            user_id=user_id,
-            session_id=session_id,
-            payload=encrypt_payload(payload),
+            pkt_id=0,
+            user_id=self.user_id,
+            session_id=self.session_id,
+            payload=payload,
             msg_type=MessageType.ERROR_RESPONSE,
             flags=0,
+            req_id=req_id,
         )
+        self.security_manager.encrypt_packet(error_packet)
         queue_packets.send_packets.put(error_packet)

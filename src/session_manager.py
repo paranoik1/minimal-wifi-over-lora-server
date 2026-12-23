@@ -1,7 +1,13 @@
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import _GeneratorContextManager
 from datetime import datetime, timedelta
 import logging
+from sqlite3 import Connection
+from typing import Callable
 from core.packet import Packet
+from database import UserRepository
+from request_replay import RequestIdGuard
+from security import SecurityManager
 from user_session import UserSession
 from env import DEBUG_MODE
 
@@ -18,10 +24,18 @@ logger = logging.getLogger(__name__)
 
 
 class UserSessionManager:
-    def __init__(self, thread_pool: ThreadPoolExecutor):
+    def __init__(self, thread_pool: ThreadPoolExecutor, connection_db_factory: Callable[[], _GeneratorContextManager[Connection]]):
         self.pool = thread_pool
         self.received_control_packets_hashes: dict[bytes, datetime] = {}
         self.user_session_map: dict[UserID, dict[SessionID, UserSession]] = {}
+        self.connection_db_factory = connection_db_factory
+        self.request_id_guard = RequestIdGuard(connection_db_factory)
+
+    def check_request_id(self, packet: Packet) -> bool:
+        return self.request_id_guard.check(packet)
+
+    def clear_request_id_cache(self) -> None:
+        self.request_id_guard.clear_cache()
 
     def save_control_packet(self, packet: Packet):
         pkt_hash = packet.hash()
@@ -56,7 +70,13 @@ class UserSessionManager:
         if session_id in sessions:
             raise RuntimeError("Сессия существует")
 
-        user_session = UserSession(self.pool, user_id, session_id)
+        with self.connection_db_factory() as conn:
+            secret_key = UserRepository(conn).get_secret_key(user_id)
+        if secret_key is None:
+            raise RuntimeError("Пользователь не найден")
+
+        security_manager = SecurityManager(secret_key)
+        user_session = UserSession(self.pool, user_id, session_id, security_manager)
         sessions[session_id] = user_session
         return user_session
 

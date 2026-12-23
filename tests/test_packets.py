@@ -1,21 +1,42 @@
 import struct
-from core.packet import Packet, MessageType
+import time
+
+from core.packet import Packet, MessageType, METADATA_PACKET_SIZE
+from security import SecurityManager
 from user_session import UserSession
 import lora.queue_packets as queue_packets
+
+
+def encrypt_from_client(manager: SecurityManager, pkt: Packet) -> Packet:
+    pkt.length_payload = len(pkt.payload) + manager.TAG_SIZE
+    nonce = manager._get_nonce(pkt, 0)
+    header = pkt.to_bytes()[:METADATA_PACKET_SIZE]
+    pkt.payload = manager.chacha.encrypt(nonce, pkt.payload, header)
+    pkt.crc8 = pkt.calculate_crc8()
+    return pkt
 
 
 def test_process_received_packets_report():
     report = struct.pack(">H", 7) + b"1;3-5"
 
-    pkt0 = Packet(0, 0, 0, report, MessageType.RECEIVED_PACKETS_REPORT, 0)
-    pkt1 = Packet(1, 0, 0, b"6", MessageType.RECEIVED_PACKETS_REPORT, 0)
+    manager = SecurityManager(SecurityManager.generate_key())
+    pkt0 = Packet(0, 0, 0, report, MessageType.RECEIVED_PACKETS_REPORT, 0, 1)
+    pkt1 = Packet(1, 0, 0, b"6", MessageType.RECEIVED_PACKETS_REPORT, 0, 1)
+    encrypt_from_client(manager, pkt0)
+    encrypt_from_client(manager, pkt1)
 
-    session = UserSession(None, 0, 0) # type: ignore
+    session = UserSession(None, 0, 0, manager) # type: ignore
     
     for i in range(0, 10):
-        pkt = Packet(i, 0, 0, b"Hello", MessageType.RESPONSE_SERVER, 0)
+        pkt = Packet(
+            i, 0, 0, b"Hello", MessageType.RESPONSE_SERVER, 0, 1
+        )
         queue_packets.sended_packets_broadcaster.push(pkt)
-        
+
+    deadline = time.monotonic() + 2
+    while len(session._sended_pkts_graph) < 10 and time.monotonic() < deadline:
+        time.sleep(0.01)
+
     session._process_packet(pkt0)
     session._process_packet(pkt1)
 
@@ -25,11 +46,3 @@ def test_process_received_packets_report():
 
     assert queue_packets.send_packets.empty()
     session.destroy()
-
-
-# def test_write_packet():
-#     import serial
-#     pkt1 = Packet(1, 1, 0, b"6", MessageType.MSG_REQUEST, 0)
-#     ser = serial.Serial("/tmp/ttyV1", baudrate=115200)
-#     for i in range(2):
-#         ser.write(pkt1.to_bytes())

@@ -22,6 +22,22 @@ if not FLASK_SECRET_KEY:
 if not MASTER_KEY_ACCESS:
     raise RuntimeError("В .env не установлен FLASK_MASTER_KEY_ACCESS")
 
+# Мастер-ключ для шифрования секретных ключей пользователей в БД.
+# 64 hex-символа = 32 байта
+_user_key_encryption_key_hex = os.getenv("USER_KEY_ENCRYPTION_KEY")
+if not _user_key_encryption_key_hex:
+    raise RuntimeError("В .env не установлен USER_KEY_ENCRYPTION_KEY")
+try:
+    USER_KEY_ENCRYPTION_KEY = bytes.fromhex(_user_key_encryption_key_hex)
+except ValueError as error:
+    raise RuntimeError(
+        "USER_KEY_ENCRYPTION_KEY должен быть hex-строкой"
+    ) from error
+if len(USER_KEY_ENCRYPTION_KEY) != 32:
+    raise RuntimeError(
+        "USER_KEY_ENCRYPTION_KEY должен быть длиной 32 байта (64 hex-символа)"
+    )
+
 
 DEBUG_MODE = os.getenv("DEBUG_MODE", False)
 

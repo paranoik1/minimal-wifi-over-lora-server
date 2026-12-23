@@ -38,7 +38,7 @@ class SendedPacketsBroadcaster:
     def worker(self):
         while not self.stop_flag.is_set():
             try:
-                pkt = self.sended_pkts.get(timeout=4)
+                pkt = self.sended_pkts.get(timeout=2)
                 key = pkt.user_id, pkt.session_id
                 queue = self.subscribers.get(key)
                 if queue:

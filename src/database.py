@@ -1,9 +1,15 @@
 from contextlib import contextmanager
 from sqlite3 import Connection
 import sqlite3
+import base64
 
 from core.packet import Packet
-from env import DB_PATH
+from env import DB_PATH, USER_KEY_ENCRYPTION_KEY
+from secret_cipher import (
+    InvalidSecretBlobError,
+    SecretKeyCipher,
+    build_user_secret_context,
+)
 
 
 @contextmanager
@@ -27,8 +33,13 @@ def init_db():
 
 
 class UserRepository:
-    def __init__(self, conn: Connection):
+    def __init__(
+        self,
+        conn: Connection,
+        cipher: SecretKeyCipher | None = None,
+    ):
         self._conn = conn
+        self._cipher = cipher or SecretKeyCipher(USER_KEY_ENCRYPTION_KEY)
 
     def init_table(self):
         self._conn.execute("""
@@ -38,9 +49,25 @@ class UserRepository:
 
                 name TEXT NOT NULL,
                 secret_key TEXT NOT NULL,
+                last_req_id INTEGER,
                 created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
             )
         """)
+
+        columns = {
+            row["name"]
+            for row in self._conn.execute("PRAGMA table_info(users)").fetchall()
+        }
+        if "last_req_id" not in columns:
+            self._conn.execute(
+                "ALTER TABLE users ADD COLUMN last_req_id INTEGER"
+            )
+    
+    def _encode_secret_key(self, secret_key: bytes) -> str:
+        return base64.b64encode(secret_key).decode('ascii')
+    
+    def _decode_secret_key(self, secret_key_b64: str) -> bytes:
+        return base64.b64decode(secret_key_b64)
 
     def _generate_id(self) -> int:
         """
@@ -69,21 +96,41 @@ class UserRepository:
             ORDER BY user_id
         """).fetchall()
     
-    def get_secret_key(self, user_id: int) -> str:
-        secret_key = self._conn.execute("""
+    def _encrypt_secret_key(self, user_id: int, secret_key: bytes) -> str:
+        context = build_user_secret_context(user_id)
+        blob = self._cipher.encrypt(secret_key, context)
+        return self._encode_secret_key(blob)
+
+    def _decrypt_secret_key(self, user_id: int, secret_key_b64: str) -> bytes:
+        blob = self._decode_secret_key(secret_key_b64)
+        context = build_user_secret_context(user_id)
+        try:
+            return self._cipher.decrypt(blob, context)
+        except InvalidSecretBlobError:
+            raise RuntimeError(
+                "Секретный ключ пользователя сохранён в старом формате. "
+                "Пересоздайте пользователей."
+            )
+        
+    def get_secret_key(self, user_id: int) -> bytes | None:
+        row = self._conn.execute("""
             SELECT secret_key
             FROM users
             WHERE user_id = ?
         """, (user_id,)).fetchone()
 
-        return secret_key
+        if row is None:
+            return None
 
-    def create_user(self, name: str, secret_key: str) -> int:
+        return self._decrypt_secret_key(user_id, row["secret_key"])
+
+    def create_user(self, name: str, secret_key: bytes) -> int:
         """
         Insert user in db
         Return UserId
         """
         user_id = self._generate_id()
+        secret_key_text = self._encrypt_secret_key(user_id, secret_key)
 
         self._conn.execute("""
             INSERT INTO users (
@@ -93,11 +140,32 @@ class UserRepository:
             )
             VALUES (?, ?, ?)
         """, (
-            user_id, name, secret_key
+            user_id, name, secret_key_text
         ))
 
         return user_id
     
+    def get_last_req_id(self, user_id: int) -> int | None:
+        row = self._conn.execute("""
+            SELECT last_req_id
+            FROM users
+            WHERE user_id = ?
+        """, (user_id,)).fetchone()
+
+        if row is None:
+            return None
+
+        return row["last_req_id"]
+
+    def set_last_req_id(self, user_id: int, req_id: int) -> bool:
+        cursor = self._conn.execute("""
+            UPDATE users
+            SET last_req_id = ?
+            WHERE user_id = ?
+        """, (req_id, user_id))
+
+        return cursor.rowcount != 0
+
     def delete_user(self, user_id: int) -> bool:
         cursor = self._conn.execute("""
             DELETE FROM users
@@ -106,13 +174,14 @@ class UserRepository:
 
         return cursor.rowcount != 0
 
-    def set_secret_key(self, user_id: int, secret_key: str) -> bool:
+    def set_secret_key(self, user_id: int, secret_key: bytes) -> bool:
+        secret_key_text = self._encrypt_secret_key(user_id, secret_key)
         cursor = self._conn.execute("""
             UPDATE users
-            SET secret_key = ?
+            SET secret_key = ?, last_req_id = NULL
             WHERE user_id = ?
         """, (
-            secret_key, user_id
+            secret_key_text, user_id
         ))
 
         return cursor.rowcount != 0

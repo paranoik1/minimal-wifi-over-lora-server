@@ -23,6 +23,7 @@ sys.path.append(str(BASE_DIR))
 
 from database import UserRepository, get_db
 from control_cache import SocketCommands
+from security import SecurityManager
 from env import FLASK_SECRET_KEY, MASTER_KEY_ACCESS, SOCKET_CACHE_PATH
 
 
@@ -52,7 +53,7 @@ def reload_users_cache() -> None:
     client.settimeout(1)
     try:
         client.connect(SOCKET_CACHE_PATH) # type: ignore
-    except ConnectionRefusedError:
+    except (ConnectionRefusedError, FileNotFoundError):
         logger.warning("socket файл сервера не найден")
         return
     
@@ -64,12 +65,11 @@ def reload_users_cache() -> None:
 
 
 
-def generate_key() -> str:
+def generate_key() -> bytes:
     """
-    Генерирует 256-битный секретный ключ.
-    Возвращает 64 hex-символа.
+    Генерирует ключ
     """
-    return secrets.token_hex(32)
+    return SecurityManager.generate_key()
 
 
 def admin_required(func):
@@ -216,7 +216,7 @@ def create_user():
             "user_id": user_id,
             "name": name
         },
-        key=key
+        key=key.hex()
     ), 201
 
 
@@ -244,7 +244,8 @@ def regenerate_key(user_id: int):
             error="Пользователь не найден"
         ), 404
 
-    return jsonify(key=key)
+    reload_users_cache()
+    return jsonify(key=key.hex())
 
 
 @app.route(

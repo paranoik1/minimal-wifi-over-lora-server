@@ -8,15 +8,12 @@ MAGIC_BYTES = struct.pack(">H", 0x55AA)
 # Максимальный размер пакета
 MAX_PACKET_SIZE = 230
 # Размер заголовка пакетов в байтах (до начала самого payload)
-METADATA_PACKET_SIZE = 7
+# MAGIC(2) + user/msg(1) + session/flags(1) + pkt_id(2) + length(1) + req_id(2)
+METADATA_PACKET_SIZE = 9
 # Кол-во байт после Payload (crc8 пока что только - в будущем может будет rssi)
 BYTES_AFTER_PAYLOAD = 1
 
 MAX_PACKET_PAYLOAD_SIZE = MAX_PACKET_SIZE - METADATA_PACKET_SIZE - BYTES_AFTER_PAYLOAD
-
-USER_ID_BITS = 4
-MSG_TYPE_BITS = 4
-PACKET_ID_BITS = 2 * 8
 
 
 class MagicBytesMatchedError(Exception):
@@ -48,10 +45,12 @@ class PacketFlags:
     # Нужен для того, чтобы клиент зафикисировал, сколько всего пакетов он должен был получить
     # и если он их не получил, то продолжать отправлять сообщения с типом RECEIVED_PACKETS_REPORT до тех пор, пока не получит пакет с этим флагом (FLAG_FINAL_PACKET) и все недостающие пакеты
     FLAG_FINAL_PACKET = 1 << 2
-    # Пакет с таким флагом в начале payload хранит информацию о текущей сессии (пока что только total_packets)
-    # нужен для формирования прогресса на стороне клиента
-    FLAG_SESSION_INFO = 1 << 3
 
+
+USER_ID_BITS = 4
+MSG_TYPE_BITS = 4
+PACKET_ID_BITS = 16
+REQ_ID_BITS = 16
 
 # 4 бита - 16 значений
 class MessageType(IntEnum):
@@ -74,17 +73,19 @@ class MessageType(IntEnum):
 
 
 class Packet:
-    max_user_id = 2**USER_ID_BITS
-    max_pkt_id = 2**PACKET_ID_BITS
+    max_user_id = 2 ** USER_ID_BITS
+    max_pkt_id = 2 ** PACKET_ID_BITS
+    max_req_id = 2 ** REQ_ID_BITS
 
     def __init__(
         self,
-        id: int,
+        pkt_id: int,
         user_id: int,
         session_id: int,
         payload: bytes,
         msg_type: MessageType,
         flags: int,
+        req_id: int,
         crc8: int | None = None,
     ):
         if not (0 <= user_id < self.max_user_id):
@@ -93,14 +94,21 @@ class Packet:
                 f"получено: {user_id}"
             )
 
-        if not (0 <= id < self.max_pkt_id):
+        if not (0 <= pkt_id < self.max_pkt_id):
             raise ValueError(
-                f"id должен быть в диапазоне [0, {self.max_pkt_id}), " f"получено: {id}"
+                f"id должен быть в диапазоне [0, {self.max_pkt_id}), " 
+                f"получено: {pkt_id}"
             )
 
         if len(payload) > MAX_PACKET_PAYLOAD_SIZE:
             raise ValueError(
                 f"Размер Полезной нагрузки должен быть меньше {MAX_PACKET_PAYLOAD_SIZE}"
+            )
+        
+        if not (0 <= req_id < self.max_req_id):
+            raise ValueError(
+                f"req_id доожен быть в диапазоне [0, "
+                f"{self.max_req_id}], получено: {req_id}"
             )
 
         # 4 бита - 2^4 значений (16 значений)
@@ -108,7 +116,7 @@ class Packet:
         # 4 бита - 2^4 значений (16 значений)
         self.msg_type = msg_type
         # 2 байта - 2^16 значений (65536 значений)
-        self.pkt_id = id
+        self.pkt_id = pkt_id
         # 4 бита
         self.session_id = session_id
         # 4 бита
@@ -117,9 +125,10 @@ class Packet:
         # 1 байт это 8 бит, тоесть 1 байт может хранить 2^8 кол-во значений (256 значений)\
         # этого хватит, что бы хранить размер всей полезной нагрузки
         self.length_payload = len(payload)
+        self.req_id = req_id
         self.payload = payload
         # 1 байт
-        self.crc8 = crc8 or self.calculate_crc8()
+        self.crc8 = crc8 if crc8 is not None else self.calculate_crc8()
 
     def _to_bytes_without_crc8(self) -> bytes:
         # B - unsigned char - 1 байт
@@ -127,19 +136,26 @@ class Packet:
         session_info = struct.pack("B", (self.session_id << 4) | self.flags)
         # >H - unsigned short - 2 байта, в big-edian (по какому порядку размещать байты)
         # (на это указывает стрелочка >)
-        # big-endian - старшие байты справа, а младшие с лева (в little endian наоборот)
+        # big-endian - старшие байты справа, а младшие слева (в little endian наоборот)
         pkt_id = struct.pack(">H", self.pkt_id)
         length_payload = struct.pack("B", self.length_payload)
+        req_id = struct.pack(">H", self.req_id)
 
-        return header + session_info + pkt_id + length_payload + self.payload
+        return (
+            header
+            + session_info
+            + pkt_id
+            + length_payload
+            + req_id
+            + self.payload
+        )
 
     @staticmethod
     def unpack_length_payload(pkt_metadata: bytes) -> int:
-        metadata_size = METADATA_PACKET_SIZE
-        length_payload = struct.unpack(
-            "B", pkt_metadata[metadata_size - 1 : metadata_size]
-        )[0]
-        return length_payload
+        # length_payload идёт сразу после magic(2) + header(1) + session(1) + pkt_id(2)
+        if len(pkt_metadata) < METADATA_PACKET_SIZE:
+            raise ValueError("Недостаточный размер метаданных пакета")
+        return pkt_metadata[6]
 
     def to_bytes(self) -> bytes:
         # Магические байты
@@ -167,7 +183,8 @@ class Packet:
 
         return (
             f"Packet(user_id={self.user_id}, msg_type={msg_type.name}, session_id={self.session_id}, "
-            f"flags={self.flags:04b}, pkt_id={self.pkt_id}, len_payload={self.length_payload}, crc8={self.crc8:#02x})"
+            f"flags={self.flags:04b}, pkt_id={self.pkt_id}, req_id={self.req_id}, "
+            f"len_payload={self.length_payload}, crc8={self.crc8:#02x})"
         )
 
     def calculate_crc8(self):
@@ -197,8 +214,8 @@ class Packet:
         if magic_bytes != MAGIC_BYTES:
             raise MagicBytesMatchedError("Магические байты не соответствуют ожидаемым")
         
-        header, session_info, pkg_id, length_payload = struct.unpack(
-            ">BBHB", packet[2:packet_metdata_length]
+        header, session_info, pkg_id, length_payload, req_id = struct.unpack(
+            ">BBHBH", packet[2:packet_metdata_length]
         )
         user_id = header >> 4
 
@@ -221,11 +238,12 @@ class Packet:
             raise CRCNotMatchedError("Не прошел проверку целостности")
 
         return Packet(
-            id=pkg_id,
+            pkt_id=pkg_id,
             user_id=user_id,
             msg_type=msg_type,
             session_id=session_id,
             flags=flags,
             payload=encrypted_payload,
+            req_id=req_id,
             crc8=crc8,
         )
