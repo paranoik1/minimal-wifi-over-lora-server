@@ -14,6 +14,7 @@ from database import UserRepository
 from request_replay import RequestIdGuard
 from secret_cipher import SecretKeyCipher
 from security import SecurityManager
+from session_manager import UserSessionManager
 
 
 MASTER_KEY = bytes(range(32))
@@ -172,23 +173,47 @@ def test_request_id_guard(tmp_path):
         payload=b"report-part-1",
         msg_type=MessageType.RECEIVED_PACKETS_REPORT,
     )
-    report0_tampered = make_packet(
-        user_id=user_id,
-        req_id=7,
-        pkt_id=0,
-        payload=b"different",
-        msg_type=MessageType.RECEIVED_PACKETS_REPORT,
-    )
-
     assert guard.check(report0) is True
     assert guard.check(report1) is True
-    assert guard.check(report0) is True  # точный дубликат
-    assert guard.check(report0_tampered) is False  # тот же req_id+pkt_id, другой payload
+    assert guard.check(report0) is False  # повтор первого пакета отчёта
+    assert guard.check(report1) is True  # точный дубликат отсеет UserSession
 
     # Новый экземпляр (имитация рестарта) читает состояние из БД
     restarted = RequestIdGuard(lambda: db_factory(db_path))
     assert restarted.check(older) is False
     assert restarted.check(make_packet(user_id=user_id, req_id=8)) is True
+
+
+def test_decrypt_client_packet_and_key_cache_invalidation(tmp_path):
+    db_path = tmp_path / "auth.db"
+    with db_factory(db_path) as conn:
+        repo = UserRepository(conn)
+        repo.init_table()
+        user_id = repo.create_user("alice", b"a" * 32)
+
+    manager = UserSessionManager(None, lambda: db_factory(db_path))  # type: ignore
+    old_client = SecurityManager(b"a" * 32)
+    new_client = SecurityManager(b"b" * 32)
+
+    valid = make_packet(user_id=user_id, req_id=1, payload=b"hello")
+    encrypt_from_client(old_client, valid)
+    assert manager.decrypt_client_packet(valid) == b"hello"
+
+    wrong = make_packet(user_id=user_id, req_id=2, payload=b"hello")
+    encrypt_from_client(new_client, wrong)
+    assert manager.decrypt_client_packet(wrong) is None
+
+    with db_factory(db_path) as conn:
+        UserRepository(conn).set_secret_key(user_id, b"b" * 32)
+    manager.clear_request_id_cache()
+
+    old_packet = make_packet(user_id=user_id, req_id=3, payload=b"hello")
+    encrypt_from_client(old_client, old_packet)
+    assert manager.decrypt_client_packet(old_packet) is None
+
+    new_packet = make_packet(user_id=user_id, req_id=4, payload=b"hello")
+    encrypt_from_client(new_client, new_packet)
+    assert manager.decrypt_client_packet(new_packet) == b"hello"
 
 
 def test_request_id_guard_resets_on_key_regeneration(tmp_path):

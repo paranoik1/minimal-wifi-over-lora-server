@@ -4,6 +4,11 @@ from cryptography.exceptions import InvalidTag
 from core.packet import Packet, METADATA_PACKET_SIZE, MAX_PACKET_PAYLOAD_SIZE
 
 
+class _PacketDirection:
+    CLIENT_TO_SERVER = 0
+    SERVER_TO_CLIENT = 1
+
+
 class SecurityManager:
     TAG_SIZE = 16
 
@@ -51,7 +56,7 @@ class SecurityManager:
         # length_payload входит в nonce и AAD, поэтому выставляем длину
         # шифротекста ещё до шифрования - получатель увидит именно её.
         pkt.length_payload = encrypted_length
-        nonce = self._get_nonce(pkt, 1)
+        nonce = self._get_nonce(pkt, _PacketDirection.SERVER_TO_CLIENT)
         header = pkt.to_bytes()[:METADATA_PACKET_SIZE]
         data = self.chacha.encrypt(nonce, pkt.payload, header)
 
@@ -60,7 +65,7 @@ class SecurityManager:
         return pkt
 
     def decrypt_payload_packet(self, pkt: Packet) -> bytes | None:
-        nonce = self._get_nonce(pkt, 0)
+        nonce = self._get_nonce(pkt, _PacketDirection.CLIENT_TO_SERVER)
         header = pkt.to_bytes()[:METADATA_PACKET_SIZE]
 
         try:

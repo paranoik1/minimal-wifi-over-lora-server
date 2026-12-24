@@ -114,3 +114,71 @@ def test_main_loop(tmp_path):
     thread.join()
     manager.destroy_all_sessions()
     pool.shutdown()
+
+
+def test_forged_packet_does_not_advance_req_id(tmp_path):
+    db_path = tmp_path / "forged.db"
+
+    @contextmanager
+    def maker_connection():
+        db = sqlite3.connect(db_path)
+        db.row_factory = sqlite3.Row
+        try:
+            yield db
+            db.commit()
+        except Exception:
+            db.rollback()
+            raise
+        finally:
+            db.close()
+
+    user_key = SecurityManager.generate_key()
+    with maker_connection() as conn:
+        repo = UserRepository(conn)
+        repo.init_table()
+        user_id = repo.create_user("Test1", user_key)
+
+    pool = ThreadPoolExecutor(4, "test")
+    manager = UserSessionManager(pool, maker_connection)
+    cache = MockCache([user_id])
+    event = threading.Event()
+
+    thread = threading.Thread(
+        target=main_loop,
+        kwargs={"user_session_manager": manager, "cache": cache, "stop_event": event},
+        daemon=True,
+    )
+    thread.start()
+
+    # Поддельный пакет с максимальным req_id без шифрования.
+    forged = Packet(
+        0, user_id, 1, b"evil", MessageType.MSG_REQUEST, 0, 65535
+    )
+    received_packets.put(forged)
+    time.sleep(0.3)
+
+    with maker_connection() as conn:
+        repo = UserRepository(conn)
+        assert repo.get_last_req_id(user_id) is None
+
+    assert not manager.exists_user_session(user_id, 1)
+    assert send_packets.empty()
+
+    # Настоящий пакет с меньшим req_id должен пройти.
+    client_security = SecurityManager(user_key)
+    valid = Packet(0, user_id, 1, b"test", MessageType.MSG_REQUEST, 0, 1)
+    encrypt_from_client(client_security, valid)
+    received_packets.put(valid)
+
+    ack = send_packets.get(timeout=4)
+    assert ack.msg_type == MessageType.ACK_SERVER
+    assert ack.req_id == 1
+
+    with maker_connection() as conn:
+        repo = UserRepository(conn)
+        assert repo.get_last_req_id(user_id) == 1
+
+    event.set()
+    thread.join()
+    manager.destroy_all_sessions()
+    pool.shutdown()

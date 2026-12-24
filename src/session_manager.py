@@ -30,12 +30,40 @@ class UserSessionManager:
         self.user_session_map: dict[UserID, dict[SessionID, UserSession]] = {}
         self.connection_db_factory = connection_db_factory
         self.request_id_guard = RequestIdGuard(connection_db_factory)
+        self._security_managers: dict[UserID, SecurityManager] = {}
+
+    def get_security_manager(self, user_id: UserID) -> SecurityManager | None:
+        if user_id in self._security_managers:
+            return self._security_managers[user_id]
+
+        with self.connection_db_factory() as conn:
+            secret_key = UserRepository(conn).get_secret_key(user_id)
+        if secret_key is None:
+            return None
+
+        security_manager = SecurityManager(secret_key)
+        self._security_managers[user_id] = security_manager
+        return security_manager
+
+    def decrypt_client_packet(self, packet: Packet) -> bytes | None:
+        """
+        Проверяет AEAD-тег и AAD пакета ключом пользователя и возвращает
+        расшифрованный payload.
+
+        Должно вызываться до любых изменений состояния (req_id, сессии,
+        кэши дубликатов), иначе поддельный пакет сможет их испортить.
+        """
+        security_manager = self.get_security_manager(packet.user_id)
+        if security_manager is None:
+            return None
+        return security_manager.decrypt_payload_packet(packet)
 
     def check_request_id(self, packet: Packet) -> bool:
         return self.request_id_guard.check(packet)
 
     def clear_request_id_cache(self) -> None:
         self.request_id_guard.clear_cache()
+        self._security_managers.clear()
 
     def save_control_packet(self, packet: Packet):
         pkt_hash = packet.hash()
@@ -63,19 +91,21 @@ class UserSessionManager:
             )
 
     def create_user_session(
-        self, user_id: UserID, session_id: SessionID
+        self,
+        user_id: UserID,
+        session_id: SessionID,
+        security_manager: SecurityManager | None = None,
     ) -> UserSession:
         sessions = self.user_session_map.setdefault(user_id, {})
 
         if session_id in sessions:
             raise RuntimeError("Сессия существует")
 
-        with self.connection_db_factory() as conn:
-            secret_key = UserRepository(conn).get_secret_key(user_id)
-        if secret_key is None:
+        if security_manager is None:
+            security_manager = self.get_security_manager(user_id)
+        if security_manager is None:
             raise RuntimeError("Пользователь не найден")
 
-        security_manager = SecurityManager(secret_key)
         user_session = UserSession(self.pool, user_id, session_id, security_manager)
         sessions[session_id] = user_session
         return user_session

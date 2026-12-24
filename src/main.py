@@ -77,6 +77,15 @@ def main_loop(user_session_manager: UserSessionManager, cache: UserIdsCacheProto
             logger.debug(pkt)
             continue
 
+        # Сначала проверяем подлинность и целостность пакета, и только потом
+        # трогаем req_id/сессии/кэши - иначе поддельный пакет с любым req_id
+        # сможет сдвинуть счётчик пользователя.
+        payload = user_session_manager.decrypt_client_packet(pkt)
+        if payload is None:
+            logger.info("Отклонён пакет с неверной аутентификацией...")
+            logger.debug(pkt)
+            continue
+
         if not user_session_manager.check_request_id(pkt):
             logger.info("Отклонён пакет с повторным или некорректным req_id...")
             logger.debug(pkt)
@@ -96,7 +105,7 @@ def main_loop(user_session_manager: UserSessionManager, cache: UserIdsCacheProto
                 logger.debug(f"Получен дубликат, пропускаем... {pkt}")
                 continue
 
-            user_session.start_process_report(pkt)
+            user_session.start_process_report(pkt, payload)
 
 
         if user_session_manager.check_control_packet_duplicate(pkt):
@@ -120,11 +129,19 @@ def main_loop(user_session_manager: UserSessionManager, cache: UserIdsCacheProto
                 if user_session_manager.exists_user_session(pkt.user_id, pkt.session_id):
                     user_session_manager.finish_user_session(pkt.user_id, pkt.session_id)
 
+                security_manager = user_session_manager.get_security_manager(
+                    pkt.user_id
+                )
+                if security_manager is None:
+                    continue
+
                 user_session = user_session_manager.create_user_session(
-                    pkt.user_id, pkt.session_id
+                    pkt.user_id,
+                    pkt.session_id,
+                    security_manager=security_manager,
                 )
 
-                user_session.start_session(pkt)
+                user_session.start_session(pkt, payload)
                 user_session.send_ack_packet(pkt.req_id)
                 continue
 

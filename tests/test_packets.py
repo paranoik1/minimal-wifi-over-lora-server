@@ -17,11 +17,16 @@ def encrypt_from_client(manager: SecurityManager, pkt: Packet) -> Packet:
 
 
 def test_process_received_packets_report():
+    while not queue_packets.send_packets.empty():
+        queue_packets.send_packets.get_nowait()
+
     report = struct.pack(">H", 7) + b"1;3-5"
 
     manager = SecurityManager(SecurityManager.generate_key())
     pkt0 = Packet(0, 0, 0, report, MessageType.RECEIVED_PACKETS_REPORT, 0, 1)
     pkt1 = Packet(1, 0, 0, b"6", MessageType.RECEIVED_PACKETS_REPORT, 0, 1)
+    plain0 = pkt0.payload
+    plain1 = pkt1.payload
     encrypt_from_client(manager, pkt0)
     encrypt_from_client(manager, pkt1)
 
@@ -37,8 +42,8 @@ def test_process_received_packets_report():
     while len(session._sended_pkts_graph) < 10 and time.monotonic() < deadline:
         time.sleep(0.01)
 
-    session._process_packet(pkt0)
-    session._process_packet(pkt1)
+    session._process_packet(pkt0, plain0)
+    session._process_packet(pkt1, plain1)
 
     for pkt_id in [1] + list(range(3, 6)) + list(range(8, 10)) + [6]:
         pkt = queue_packets.send_packets.get(timeout=1)

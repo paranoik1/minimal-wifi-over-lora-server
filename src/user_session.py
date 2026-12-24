@@ -296,14 +296,9 @@ class UserSession:
         for repeat_pkt in repeat_pkts:
             queue_packets.send_packets.put_nowait(repeat_pkt)
 
-    def _process_packet(self, packet: Packet):
+    def _process_packet(self, packet: Packet, payload: bytes):
         self._logger.info(f"Начинаем обработку пакета: {packet}")
 
-        payload = self.security_manager.decrypt_payload_packet(packet)
-        if payload is None:
-            self._logger.debug("Повреждённый пакет...")
-            return
-        
         if packet.flags & PacketFlags.FLAG_COMPRESSED:
             compressor = get_compressor(ResponseType.TEXT)
             payload = compressor.decompress(payload)
@@ -319,12 +314,12 @@ class UserSession:
             packet.req_id,
         )
 
-    def start_session(self, packet: Packet):
-        self._pool.submit(self._process_packet, packet)
+    def start_session(self, packet: Packet, payload: bytes):
+        self._pool.submit(self._process_packet, packet, payload)
 
-    def start_process_report(self, packet: Packet):
+    def start_process_report(self, packet: Packet, payload: bytes):
         self._save_received_report(packet)
-        self._pool.submit(self._process_packet, packet)
+        self._pool.submit(self._process_packet, packet, payload)
 
     def send_ack_packet(self, req_id: int):
         payload = self._encode_payload("OK")
