@@ -21,7 +21,7 @@ from pathlib import Path
 BASE_DIR = Path(__file__).parent.parent
 sys.path.append(str(BASE_DIR))
 
-from database import UserRepository, get_db
+from database import UserRepository, get_db, init_db
 from control_cache import SocketCommands
 from security import SecurityManager
 from env import FLASK_SECRET_KEY, MASTER_KEY_ACCESS, SOCKET_CACHE_PATH
@@ -272,6 +272,7 @@ def delete_user(user_id: int):
 
 
 if __name__ == "__main__":
+    init_db()
     app.run(
         host="0.0.0.0",
         port=5678,
