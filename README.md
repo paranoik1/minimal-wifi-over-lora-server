@@ -98,6 +98,18 @@ sudo systemctl status minimal-wifi-over-lora.service
 sudo journalctl -u minimal-wifi-over-lora.service -f
 ```
 
+### 5. UART-консоль
+
+Интерактивная отправка команд в serial-порт модуля (порт определяется автоматически):
+
+```bash
+poetry run python scripts/serial_console.py
+# либо явно:
+poetry run python scripts/serial_console.py --port /dev/ttyUSB0 --baud 9600
+```
+
+Строки отправляются с CRLF; префикс `hex:` отправляет байты из hex-строки (`hex: 41 54 0d 0a`).
+
 ## Конфигурация
 
 Все параметры — через переменные окружения в файле **`.env`** в каталоге `src/`.
