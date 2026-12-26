@@ -68,6 +68,71 @@ function toggleCreateForm() {
         .classList.toggle('active');
 }
 
+function openLoraSettings() {
+    document.getElementById('lora-modal').classList.remove('hidden');
+}
+
+function closeLoraSettings() {
+    document.getElementById('lora-modal').classList.add('hidden');
+}
+
+document.getElementById('loraSettingsForm').addEventListener(
+    'submit',
+    async function(event) {
+        event.preventDefault();
+        clearMessage();
+
+        const fields = {
+            level_air_rate: ['lora-level-air-rate', 'int'],
+            sf: ['lora-sf', 'int'],
+            bw: ['lora-bw', 'float'],
+            cr: ['lora-cr', 'int'],
+            preambule_length: ['lora-preambule-length', 'int'],
+            freq: ['lora-freq', 'float'],
+            power_dbm: ['lora-power-dbm', 'int']
+        };
+
+        const payload = {};
+        for (const [name, [inputId, type]] of Object.entries(fields)) {
+            const raw = document.getElementById(inputId).value.trim();
+            if (raw === '') continue;
+
+            const value = Number(raw);
+            if (!Number.isFinite(value)) {
+                showMessage(`Некорректное значение поля ${name}`);
+                return;
+            }
+            if (type === 'int' && !Number.isInteger(value)) {
+                showMessage(`Поле ${name} должно быть целым числом`);
+                return;
+            }
+            payload[name] = value;
+        }
+
+        if (Object.keys(payload).length === 0) {
+            showMessage('Укажите хотя бы одну настройку');
+            return;
+        }
+
+        const applyButton = this.querySelector('.apply-btn');
+        applyButton.disabled = true;
+
+        try {
+            await apiRequest('/api/lora/config', {
+                method: 'POST',
+                body: JSON.stringify(payload)
+            });
+            closeLoraSettings();
+            showMessage('Настройки LoRa применены.', 'success');
+        } catch (error) {
+            showMessage(error.message);
+            console.error(error);
+        } finally {
+            applyButton.disabled = false;
+        }
+    }
+);
+
 async function logout() {
     const response = await apiRequest("/logout", {method: "POST"}, true)
 

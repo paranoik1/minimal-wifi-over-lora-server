@@ -8,10 +8,10 @@ from lora.modules import LoRaConfig
 load_dotenv()
 
 DB_PATH = Path(__file__).parent / 'users.db'
-SOCKET_CACHE_PATH = os.getenv("SOCKET_CACHE_PATH", "")
+SOCKET_PATH = os.getenv("SOCKET_PATH", "")
 # Оказывается assert python автоматически может пропустить при вызове с доп опцией cli -O
-if not SOCKET_CACHE_PATH:
-    raise RuntimeError("Не установлен SOCKET_CACHE_PATH")
+if not SOCKET_PATH:
+    raise RuntimeError("Не установлен SOCKET_PATH")
 
 # Нужен для шифровании session объекта в куках
 FLASK_SECRET_KEY = os.getenv("FLASK_SECRET_KEY")
@@ -43,7 +43,7 @@ DEBUG_MODE = os.getenv("DEBUG_MODE", False)
 
 # Общие параметры радиоканала LoRa.
 # Настройки конкретного модуля (например, level_air_rate для DX-SMART)
-# подтягиваются внутри lora_init в main.py.
+# подтягиваются внутри lora_init в lora/instance.py.
 LORA_CONFIG = LoRaConfig(
     freq=float(os.getenv("LORA_FREQ", "435.15")),
     power_dbm=int(os.getenv("LORA_POWER_DBM", "10")),

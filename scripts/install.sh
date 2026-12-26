@@ -11,6 +11,11 @@ SERVICE_FILE="$PROJECT_DIR/minimal-wifi-over-lora.service"
 SERVICE_NAME="$(basename -- "$SERVICE_FILE")"
 TARGET="/etc/systemd/system/$SERVICE_NAME"
 
+WEB_SERVICE_FILE="$PROJECT_DIR/mwol-web-panel.service"
+WEB_SERVICE_NAME="$(basename -- "$WEB_SERVICE_FILE")"
+WEB_TARGET="/etc/systemd/system/$WEB_SERVICE_NAME"
+WEB_SCRIPT="$PROJECT_DIR/src/web/web_server.py"
+
 # Определяем интерпретатор Python
 detect_python() {
   if command -v poetry >/dev/null 2>&1; then
@@ -81,3 +86,40 @@ echo "  ExecStart        : $EXECUTABLE"
 echo ""
 echo "Проверка статуса : sudo systemctl status $SERVICE_NAME"
 echo "Просмотр логов   : sudo journalctl -u $SERVICE_NAME -f"
+
+echo ""
+read -r -p "Установить веб-панель ($WEB_SERVICE_NAME)? [y/N]: " INSTALL_WEB_PANEL || INSTALL_WEB_PANEL=""
+
+case "$INSTALL_WEB_PANEL" in
+  [yY]|[yY][eE][sS]|д|[дД]|да|Да)
+    if [[ ! -f "$WEB_SERVICE_FILE" ]]; then
+      echo "Не найден файл сервиса веб-панели: $WEB_SERVICE_FILE" >&2
+      exit 1
+    fi
+
+    if [[ ! -f "$WEB_SCRIPT" ]]; then
+      echo "Не найден веб-сервер: $WEB_SCRIPT" >&2
+      exit 1
+    fi
+
+    WEB_EXECUTABLE="$PYTHON_BIN $WEB_SCRIPT"
+
+    sed -e "s|^WorkingDirectory=.*|WorkingDirectory=$PROJECT_DIR|" \
+        -e "s|^ExecStart=.*|ExecStart=$WEB_EXECUTABLE|" \
+        "$WEB_SERVICE_FILE" > "$TMP_FILE"
+
+    sudo install -m 0644 "$TMP_FILE" "$WEB_TARGET"
+    sudo systemctl daemon-reload
+    sudo systemctl enable --now "$WEB_SERVICE_NAME"
+
+    echo "Сервис веб-панели установлен и запущен: $WEB_SERVICE_NAME"
+    echo "  WorkingDirectory : $PROJECT_DIR"
+    echo "  ExecStart        : $WEB_EXECUTABLE"
+    echo ""
+    echo "Проверка статуса : sudo systemctl status $WEB_SERVICE_NAME"
+    echo "Просмотр логов   : sudo journalctl -u $WEB_SERVICE_NAME -f"
+    ;;
+  *)
+    echo "Установка веб-панели пропущена."
+    ;;
+esac
