@@ -1,6 +1,5 @@
 import os
 import hmac
-import socket
 import logging
 import secrets
 from functools import wraps
@@ -18,13 +17,13 @@ import sys
 from pathlib import Path
 
 
-BASE_DIR = Path(__file__).parent.parent
+BASE_DIR = Path(__file__).resolve().parent.parent
 sys.path.append(str(BASE_DIR))
 
-from database import UserRepository, get_db
-from control_cache import SocketCommands
+from database import UserRepository, get_db, init_db
+from control_socket import SocketCommands, send_socket_command
 from security import SecurityManager
-from env import FLASK_SECRET_KEY, MASTER_KEY_ACCESS, SOCKET_CACHE_PATH
+from env import FLASK_SECRET_KEY, MASTER_KEY_ACCESS
 
 
 app = Flask(
@@ -49,17 +48,12 @@ CSRF_TOKEN_HEADER_NAME = "X-CSRF-Token"
 
 
 def reload_users_cache() -> None:
-    client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    client.settimeout(1)
     try:
-        client.connect(SOCKET_CACHE_PATH) # type: ignore
-    except (ConnectionRefusedError, FileNotFoundError):
+        answer = send_socket_command(SocketCommands.RELOAD_USERS_CACHE, timeout=1.0)
+    except (ConnectionRefusedError, FileNotFoundError, TimeoutError):
         logger.warning("socket файл сервера не найден")
         return
-    
-    client.sendall(SocketCommands.RELOAD_USERS_CACHE.encode())
-    data = client.recv(1024)
-    answer = data.decode()
+
     if answer != "OK":
         logger.warning(f"Не удалось корректно обновить кэш на стороне сервера: {answer}")
 
@@ -170,6 +164,82 @@ def users():
 
 
 
+LORA_FIELD_RANGES = {
+    "sf": (int, 5, 12),
+    "bw": (float, 1.0, 1000.0),
+    "cr": (int, 1, 4),
+    "preambule_length": (int, 1, 65535),
+    "level_air_rate": (int, 0, 7),
+    "freq": (float, 100.0, 1000.0),
+    "power_dbm": (int, -30, 30),
+}
+
+
+def validate_lora_config(data: dict) -> tuple[dict | None, str | None]:
+    if not isinstance(data, dict):
+        return None, "Некорректный JSON"
+    if not data:
+        return None, "Не указаны настройки LoRa"
+
+    unknown = set(data) - set(LORA_FIELD_RANGES)
+    if unknown:
+        return None, f"Неизвестные поля: {', '.join(sorted(unknown))}"
+
+    validated: dict = {}
+    for key, value in data.items():
+        if value is None:
+            continue
+
+        expected_type, min_value, max_value = LORA_FIELD_RANGES[key]
+        if (
+            isinstance(value, bool)
+            or not isinstance(value, (int, float))
+            or (expected_type is int and not isinstance(value, int))
+        ):
+            type_name = "целым" if expected_type is int else "вещественным"
+            return None, f"Поле {key} должно быть {type_name} числом"
+
+        value = expected_type(value)
+        if not min_value <= value <= max_value:
+            return None, f"Поле {key} должно быть в диапазоне {min_value}..{max_value}"
+
+        validated[key] = value
+
+    if not validated:
+        return None, "Не указаны настройки LoRa"
+
+    return validated, None
+
+
+@app.route("/api/lora/config", methods=["POST"])
+@admin_required
+@csrf_required
+def configure_lora():
+    """
+    Применение настроек LoRa модуля через socket основного процесса.
+    """
+    data = request.get_json(silent=True)
+    config_data, error = validate_lora_config(data)
+    if error is not None:
+        return jsonify(error=error), 400
+
+    try:
+        answer = send_socket_command(
+            SocketCommands.CONFIGURE_LORA_MODULE,
+            config_data,
+            timeout=15.0,
+        )
+    except (ConnectionRefusedError, FileNotFoundError, TimeoutError):
+        return jsonify(error="Основной процесс недоступен"), 503
+
+    if answer != "OK":
+        logger.warning("Ошибка настройки LoRa модуля: %s", answer)
+        message = answer.removeprefix("ERROR: ") if answer else "Пустой ответ сервера"
+        return jsonify(error=message), 400
+
+    return jsonify(success=True)
+
+
 @app.route("/api/users", methods=["POST"])
 @admin_required
 @csrf_required
@@ -272,6 +342,7 @@ def delete_user(user_id: int):
 
 
 if __name__ == "__main__":
+    init_db()
     app.run(
         host="0.0.0.0",
         port=5678,

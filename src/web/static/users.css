@@ -253,6 +253,71 @@ input::placeholder {
     padding: 10px;
 }
 
+.page-header .header-actions {
+    display: flex;
+    flex-shrink: 0;
+    gap: 8px;
+}
+
+.settings-btn {
+    padding: 8px 14px;
+    border: 1px solid #333333;
+    background: transparent;
+    color: #999999;
+    font-size: 13px;
+}
+
+.settings-btn:hover {
+    border-color: #555555;
+    background: #1a1a1a;
+    color: #eeeeee;
+}
+
+.lora-settings-content {
+    align-items: stretch;
+    max-width: 420px;
+    max-height: calc(100vh - 40px);
+    overflow-y: auto;
+}
+
+.lora-settings-form {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.lora-settings-form label {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    color: #999999;
+    font-size: 12px;
+}
+
+.lora-settings-form input {
+    padding: 10px;
+}
+
+.modal-actions {
+    display: flex;
+    gap: 10px;
+}
+
+.modal-actions button {
+    flex: 1;
+    width: auto;
+}
+
+.modal-actions .apply-btn {
+    border-color: #335b38;
+    background: #2b4a2f;
+    color: #eeeeee;
+}
+
+.modal-actions .apply-btn:hover {
+    background: #35603a;
+}
+
 @media (max-width: 480px) {
     .user {
         align-items: flex-start;

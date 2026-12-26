@@ -83,6 +83,7 @@ class LoraSender(_LoraBase):
                 success = self._lora_module.send_packet(packet)
                 if success:
                     self.logger.info(f"Успешная отправка: ({packet.pkt_id} - {packet.length_payload} B)")
+                    self.logger.debug(packet)
                     queue_packets.sended_packets_broadcaster.push(packet)
                     break
 

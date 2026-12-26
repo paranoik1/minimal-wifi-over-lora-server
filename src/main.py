@@ -1,4 +1,3 @@
-import os
 import logging
 import queue
 import threading
@@ -9,11 +8,13 @@ from logging.handlers import RotatingFileHandler
 
 from core.packet import MessageType
 
-from lora.managers import LoraReceiver, LoraSender, stop_lora_managers
+from lora.instance import lora_init
+from lora.managers import stop_lora_managers
 from lora.queue_packets import received_packets
 from session_manager import UserSessionManager
 from database import get_db, init_db
-from control_cache import UserIdsCache, UserIdsCacheProtocol, start_listen_socket, stop_listen_socket
+from user_ids_cache import UserIdsCache, UserIdsCacheProtocol
+from control_socket import start_listen_socket, stop_listen_socket
 
 
 logging.basicConfig(
@@ -36,30 +37,6 @@ logging.getLogger("hpack").setLevel(logging.ERROR)
 logging.getLogger("hcore").setLevel(logging.ERROR)
 logging.getLogger("httpcore").setLevel(logging.ERROR)
 logging.getLogger("faker").setLevel(logging.ERROR)
-
-
-def lora_init(thread_pool: ThreadPoolExecutor):
-    from dataclasses import replace
-    from env import LORA_CONFIG
-    from lora.modules.dx_smart import DxSmartModule
-
-    tty_usb = os.getenv("UART")
-    if tty_usb == None:
-        raise RuntimeError("не установлен UART порт")
-
-    # Настройки, специфичные для DX-SMART
-    config = replace(
-        LORA_CONFIG,
-        level_air_rate=int(os.getenv("LORA_LEVEL_AIR_RATE", "0")),
-    )
-    lora_module = DxSmartModule(tty_usb, 9600)
-    lora_module.configure(config)
-
-    lora_receiver = LoraReceiver(lora_module, thread_pool)
-    lora_sender = LoraSender(lora_module, thread_pool)
-
-    lora_receiver.start()
-    lora_sender.start()
 
 
 def main_loop(user_session_manager: UserSessionManager, cache: UserIdsCacheProtocol, *, stop_event: threading.Event | None = None):

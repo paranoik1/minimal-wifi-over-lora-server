@@ -32,4 +32,6 @@ def handle_url(payload: str) -> _ReturnHandlerType:
     if not content_md:
         raise HandlerPayloadError("trafilatura return None...")
     
+    with open("test.md", "w") as fp:
+        fp.write(content_md)
     return content_md, ResponseType.MARKDOWN

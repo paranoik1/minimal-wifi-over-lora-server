@@ -15,7 +15,16 @@
     <main class="container">
         <div class="page-header">
             <h1>Пользователи</h1>
-            <button class="logout-btn" onclick="logout()">Выход</button>
+            <div class="header-actions">
+                <button
+                    class="settings-btn"
+                    type="button"
+                    onclick="openLoraSettings()"
+                >
+                    Настройки LoRa
+                </button>
+                <button class="logout-btn" onclick="logout()">Выход</button>
+            </div>
         </div>
 
         <!-- Сообщения -->
@@ -27,6 +36,47 @@
                 <h3>QR-код пользователя</h3>
                 <div id="qrcode"></div>
                 <button onclick="closeQrModal()">Закрыть</button>
+            </div>
+        </div>
+
+        <!-- Настройки LoRa -->
+        <div id="lora-modal" class="modal hidden">
+            <div class="modal-content lora-settings-content">
+                <h3>Настройки LoRa модуля</h3>
+                <form id="loraSettingsForm" class="lora-settings-form">
+                    <label>
+                        <span>Уровень air rate (0–7)</span>
+                        <input type="number" id="lora-level-air-rate" min="0" max="7" step="1" placeholder="например, 0">
+                    </label>
+                    <label>
+                        <span>SF</span>
+                        <input type="number" id="lora-sf" min="5" max="12" step="1" placeholder="например, 11">
+                    </label>
+                    <label>
+                        <span>BW, кГц</span>
+                        <input type="number" id="lora-bw" min="1" max="1000" step="any" placeholder="например, 500">
+                    </label>
+                    <label>
+                        <span>CR</span>
+                        <input type="number" id="lora-cr" min="1" max="4" step="1" placeholder="например, 4">
+                    </label>
+                    <label>
+                        <span>Преамбула</span>
+                        <input type="number" id="lora-preambule-length" min="1" max="65535" step="1" placeholder="например, 12">
+                    </label>
+                    <label>
+                        <span>Частота, МГц</span>
+                        <input type="number" id="lora-freq" min="100" max="1000" step="0.01" placeholder="например, 435.15">
+                    </label>
+                    <label>
+                        <span>Мощность, dBm</span>
+                        <input type="number" id="lora-power-dbm" min="-30" max="30" step="1" placeholder="например, 22">
+                    </label>
+                    <div class="modal-actions">
+                        <button type="button" onclick="closeLoraSettings()">Отмена</button>
+                        <button type="submit" class="apply-btn">Применить</button>
+                    </div>
+                </form>
             </div>
         </div>
 

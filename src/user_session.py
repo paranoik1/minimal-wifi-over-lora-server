@@ -190,6 +190,7 @@ class UserSession:
                 flags,
                 request_packet.req_id,
             )
+            self.security_manager.encrypt_packet(packet)
 
             packets.append(packet)
 

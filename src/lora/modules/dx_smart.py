@@ -75,14 +75,13 @@ class DxSmartModule(LoRaModuleBase):
     
     ######### Конфигурация
     def configure(self, config: LoRaConfig) -> None:
-        self._config = deepcopy(config)
-        if config.level_air_rate is None:
-            raise ValueError("DXSmart ожидает level_air_rate")
+        if config.bw is not None or config.cr is not None or config.sf is not None:
+            raise ValueError("DX-SMART модуль не позволяет настраивать параметры SF/BW/CR напрямую, используйте level_air_rate")
         
-        sf, bw, cr = get_params(config.level_air_rate)
-        self._config.bw = bw
-        self._config.cr = cr
-        self._config.sf = sf
+        if config.preambule_length is not None:
+            raise ValueError("DX_SMART модуль не позволяет настраивать длину преамбулы")
+
+        self._config = deepcopy(config)
 
         with self._lock_serial:
             if not self._at_enter():
@@ -103,6 +102,10 @@ class DxSmartModule(LoRaModuleBase):
                 self._at_set("OPENKEY", "0")   # отключаем проприетарное шифрование
 
                 if level is not None:
+                    sf, bw, cr = get_params(level)
+                    self._config.bw = bw
+                    self._config.cr = cr
+                    self._config.sf = sf
                     self._lora_set_level_air_rate(level)  # SF11/BW500/CR4/5
                 if power is not None:
                     self._lora_set_power(power)
@@ -115,7 +118,7 @@ class DxSmartModule(LoRaModuleBase):
                 else:
                     logger.warning(f"Не удалось получить информацию о конфигурации LoRa: {response!r}")
                 # Модулю нужно время после смены настроек
-                time.sleep(0.8)
+                time.sleep(0.5)
             except Exception:
                 logger.exception("Ошибка конфигурации DX-SMART")
             finally:
